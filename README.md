@@ -80,7 +80,7 @@ Drag a piece, or click it and then its square. The mouse wheel over the moves st
 
 **Where is my game?** It is saved after every move in `%AppData%\Sacrify`, and comes back paused. **Copy game** copies it as PGN, which every chess site can read.
 
-**What goes over the internet?** Only the download of the bots, when you click for it. The bots themselves can read nothing but their own folder, and have no access to the network.
+**What goes over the internet?** Only the download of the bots, when you click for it. The downloaded bots can read nothing but their own folder, and have no access to the network.
 
 </details>
 
