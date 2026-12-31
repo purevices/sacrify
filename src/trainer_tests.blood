@@ -1,0 +1,44 @@
+namespace arena.trainer
+
+test "a labelled game becomes one lesson for each of the bot's moves" {
+    let l = Lessons {}
+    // White is the bot. Its brilliant is there on the ninth position.
+    study("3400 1500 1 e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 h7h6 g5f7 d8e7|20/10 20/10 20/10 20/10 20/10 20/10 20/10 90/60 90/60! 80/70 80/70", mut l)
+    assert l.len() == 3 && l.x.len() == 3 * arena.hunter.SEES
+    // Two moves before, it was one of its own moves away. Then it was there. Afterwards there was nothing.
+    assert l.y[0] == 0.0 && l.y[1] == 1.0
+    assert l.y[2] == 1.0 && l.y[3] == 0.0
+    assert l.y[4] == 0.0 && l.y[5] == 0.0
+    // A line that doesn't fit together is left out.
+    study("3400 1500 1 e2e4 e7e5|20/10", mut l)
+    assert l.len() == 3
+}
+
+fn note(mut l: Lessons, x: Vec<f32>, now: f32, soon: f32) {
+    for v in x { l.x.push(v) }
+    l.y.push(now)
+    l.y.push(soon)
+}
+
+test "the network learns a simple rule" {
+    let luck = std.rand.seeded(5)
+    let (train, trial): (Lessons, Lessons) = (Lessons {}, Lessons {})
+    for n in 0..2400u64 {
+        let x: Vec<f32> = []
+        for _ in 0..arena.hunter.SEES { x.push(luck.normal_f32()) }
+        // Now, when two things are high at once. Soon, when a third one is low.
+        let now: f32 = if x[3] > 0.0 && x[7] > 0.0 { 1.0 } else { 0.0 }
+        let soon: f32 = if x[11] < 0.0 { 1.0 } else { 0.0 }
+        if n % 6 == 0 { note(mut trial, x, now, soon) } else { note(mut train, x, now, soon) }
+    }
+    provide { std.sys.Host } {
+        let r = exam(teach(mut train, trial, 12, 1), trial)
+        assert r.sorts[0] > 0.9 && r.sorts[1] > 0.95 && r.loss < r.guess * 0.7
+    }
+}
+
+test "sorting counts how often a good one comes before a bad one" {
+    assert sorting([0.1, 0.2, 0.8, 0.9], [0.0, 0.0, 1.0, 1.0]) == 1.0
+    assert sorting([0.9, 0.8, 0.2, 0.1], [0.0, 0.0, 1.0, 1.0]) == 0.0
+    assert sorting([0.1, 0.8, 0.2, 0.9], [0.0, 0.0, 1.0, 1.0]) == 0.75
+}

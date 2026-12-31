@@ -1,0 +1,116 @@
+/// What the app asks of Windows itself: its own folder, sounds, and a place to keep the game.
+namespace arena.app
+
+extern service Win {
+    fn play(@ptr wave: [u8], module: u64, flags: u32) -> i32 = "PlaySoundA"
+    fn own_file(module: u64, @ptr mut out: [u8], n: u32) -> u32 = "GetModuleFileNameA"
+}
+
+/// The folder the app is in, with a slash at the end.
+fn own_folder() -> str needs { Win } {
+    let room: Vec<u8> = Vec.filled(2048, 0)
+    let n = Win.own_file(0, mut room.items.slice_mut(0, 2048), 2048).to_u64()
+    let end: u64 = 0
+    for i in 0..n { if room[i] == 92 { end = i + 1 } }
+    std.text.from_utf8_lossy(room.view_of()[0..end])
+}
+
+@derive(Copy, Eq) pub enum Cue { Move, Capture, Check, Low, End, Brilliant }
+
+/// The waves are made once and kept, because Windows reads them while they play.
+pub struct Sounds { waves: Vec<Vec<u8>> }
+
+/// Each tap is a pitch, when it starts and how long it rings, in thousandths of a second, and how loud it is.
+fn wave(taps: [(f32, u64, u64, f32)]) -> Vec<u8> {
+    let rate: u64 = 22_050
+    let ms: u64 = 0
+    for t in taps { ms = std.num.max(ms, t.1 + t.2) }
+    let n = ms * rate / 1000
+    let b = std.bytes.Bytes.with_capacity(44 + n * 2)
+    b.push_str("RIFF"); b.push_u32_le((36 + n * 2).to_u32()); b.push_str("WAVEfmt ")
+    b.push_u32_le(16); b.push_u16_le(1); b.push_u16_le(1)
+    b.push_u32_le(rate.to_u32()); b.push_u32_le((rate * 2).to_u32()); b.push_u16_le(2); b.push_u16_le(16)
+    b.push_str("data"); b.push_u32_le((n * 2).to_u32())
+    for i in 0..n {
+        let x: f32 = 0.0
+        for t in taps {
+            let from = t.1 * rate / 1000
+            let long = t.2 * rate / 1000
+            if i < from || i >= from + long { continue }
+            let at = (i - from).to_f32() / rate.to_f32()
+            let fade = 1.0 - (i - from).to_f32() / long.to_f32()
+            x += std.f32.sin(6.2831853 * t.0 * at) * fade * fade * fade * t.3
+        }
+        let v = (std.num.clamp(x, -1.0, 1.0) * 32000.0).to_i32()
+        let u = if v < 0 { (v + 65536).to_u16() } else { v.to_u16() }
+        b.push_u16_le(u)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn Sounds.make() -> Sounds {
+    Sounds { waves: [
+        wave([(190.0, 0, 90, 0.7), (720.0, 0, 25, 0.25)])
+        wave([(150.0, 0, 110, 0.8), (980.0, 0, 35, 0.35), (420.0, 20, 60, 0.3)])
+        wave([(660.0, 0, 110, 0.4), (880.0, 90, 160, 0.4)])
+        wave([(880.0, 0, 120, 0.35), (880.0, 180, 120, 0.35)])
+        wave([(523.0, 0, 260, 0.35), (659.0, 130, 260, 0.35), (784.0, 260, 460, 0.4)])
+        wave([(150.0, 0, 110, 0.6), (1047.0, 40, 260, 0.22), (1319.0, 100, 280, 0.22), (1568.0, 160, 300, 0.22), (2093.0, 220, 560, 0.24)])
+    ] }
+}
+
+fn Sounds.play(s: Sounds, cue: Cue) needs { Win } {
+    let i: u64 = match cue { .Move => 0, .Capture => 1, .Check => 2, .Low => 3, .End => 4, .Brilliant => 5 }
+    // In the background, without a stand-in sound, from memory.
+    let _ = Win.play(s.waves[i], 0, 7)
+}
+
+/// What is kept between runs.
+@derive(std.Json)
+pub struct Kept {
+    names: Vec<str>
+    scores: Vec<u64>
+    first_black: bool
+    solo: bool
+    // Everything with a default came later, and is missing from older files.
+    against_bot: bool = false
+    bot: u64 = 0
+    bot_style: u64 = 1
+    bot_elo: u64 = 1200
+    bot_book: u64 = 1
+    bot_scores: Vec<u64> = []
+    hint_style: u64 = 0
+    hint_elo: u64 = 0
+    hint_count: u64 = 3
+    time: u64
+    who: u64
+    auto_flip: bool
+    sound: bool
+    hints: bool
+    playing: bool
+    base: u64
+    bonus: u64
+    moves: Vec<str>
+    brilliant: Vec<u64> = []
+    white_left: u64
+    black_left: u64
+    /// The clocks before each move, White's and Black's in turn.
+    before: Vec<u64>
+    /// 0 for no result, then 1 for White, 2 for Black and 3 for a draw.
+    result: u64
+    why: str
+}
+
+fn kept_path() -> str needs { std.sys.Env } { "${std.sys.Env.var("APPDATA") ?? "."}\\ChessArena" }
+
+fn read_kept() -> Option<Kept> needs { std.sys.Env, std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("${kept_path()}\\game.json")
+    let .Some(text) = text else { return .None }
+    let k: Option<Kept> = try std.json.decode<Kept>(text)
+    k
+}
+
+fn write_kept(k: Kept) needs { std.sys.Env, std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(kept_path())
+    let _ = try std.sys.Fs.write_atomic("${kept_path()}\\game.json", std.bytes.of_str(std.json.encode(k)))
+}

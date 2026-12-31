@@ -1,0 +1,226 @@
+/// Plays through the real interface: the same drawing and the same clicks as in the window.
+namespace arena.app
+
+fn on(mut s: App, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { s.update(move msg, false); c }
+
+fn at(w: ui.Scene<Msg>, path: [str]) -> ui.Rect {
+    let id = ui.Id.root()
+    for p in path { id = id.child(p) }
+    w.rect_of(id) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0)
+}
+
+/// Draws what changed, as the window does between two events.
+fn redraw(mut w: ui.Scene<Msg>, s: App) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+fn down(mut w: ui.Scene<Msg>, mut s: App, x: f32, y: f32) { w.input_with(mut s, ui.Input.Move { x, y }, draw, on); w.input_with(mut s, ui.Input.Down { x, y }, draw, on); redraw(mut w, s) }
+fn up(mut w: ui.Scene<Msg>, mut s: App, x: f32, y: f32) { w.input_with(mut s, ui.Input.Move { x, y }, draw, on); w.input_with(mut s, ui.Input.Up { x, y }, draw, on); redraw(mut w, s) }
+
+fn click(mut w: ui.Scene<Msg>, mut s: App, path: [str]) {
+    let r = at(w, path)
+    assert r.w > 0.0
+    down(mut w, mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    up(mut w, mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn middle(w: ui.Scene<Msg>, s: App, name: str) -> (f32, f32) {
+    let r = at(w, ["root", "page", "table", "middle", "board"])
+    let b = std.bytes.of_str(name)
+    let (x, y) = place(s, (b[1] - 49) * 8 + b[0] - 97)
+    (r.x + (x + 0.5) * r.w / 8.0, r.y + (y + 0.5) * r.h / 8.0)
+}
+
+fn tap(mut w: ui.Scene<Msg>, mut s: App, name: str) { let (x, y) = middle(w, s, name); down(mut w, mut s, x, y); up(mut w, mut s, x, y) }
+
+fn pull(mut w: ui.Scene<Msg>, mut s: App, from: str, to: str) {
+    let (ax, ay) = middle(w, s, from)
+    let (bx, by) = middle(w, s, to)
+    down(mut w, mut s, ax, ay)
+    up(mut w, mut s, bx, by)
+}
+
+fn sans(s: App) -> str {
+    let all = ""
+    if s.game is .Some(g) { for i in 0..g.sans.len() { if i > 0 { all.push(" ") }; all.push(g.sans[i]) } }
+    all
+}
+
+fn start(mut w: ui.Scene<Msg>, mut s: App) {
+    redraw(mut w, s)
+    click(mut w, mut s, ["root", "page", "pane", "start"])
+}
+
+test "clicks and drags move the men, and only when it's their turn" {
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let s = App { who: 0 }
+    start(mut w, mut s)
+    assert sans(s) == ""
+    tap(mut w, mut s, "e2"); tap(mut w, mut s, "e4")
+    assert sans(s) == "e4"
+    pull(mut w, mut s, "e7", "e5")
+    assert sans(s) == "e4 e5"
+    // Black can't go twice, and a knight can't go straight.
+    pull(mut w, mut s, "d7", "d5")
+    pull(mut w, mut s, "g1", "g3")
+    assert sans(s) == "e4 e5"
+    // From the other side of the board, too.
+    s.update(.Flip, false)
+    redraw(mut w, s)
+    pull(mut w, mut s, "g1", "f3")
+    assert sans(s) == "e4 e5 Nf3"
+}
+
+test "a pawn that gets across asks what to become" {
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let s = App { plan: .Solo }
+    start(mut w, mut s)
+    for m in ["a2a4", "b7b5", "a4b5", "a7a6", "b5a6", "c8b7", "a6b7", "h7h6"] { pull(mut w, mut s, m[0..2], m[2..4]) }
+    pull(mut w, mut s, "b7", "a8")
+    assert s.promoting == .Some((49, 56))
+    // The second one down is the knight.
+    let (x, y) = middle(w, s, "a7")
+    down(mut w, mut s, x, y); up(mut w, mut s, x, y)
+    assert s.promoting is .None
+    assert sans(s).ends_with("bxa8=N")
+}
+
+test "alone, going back and playing something else branches off" {
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let s = App { plan: .Solo }
+    start(mut w, mut s)
+    pull(mut w, mut s, "e2", "e4"); pull(mut w, mut s, "e7", "e5"); pull(mut w, mut s, "g1", "f3")
+    click(mut w, mut s, ["root", "page", "pane", "tray", "prev"])
+    click(mut w, mut s, ["root", "page", "pane", "tray", "prev"])
+    assert s.ply == 1
+    pull(mut w, mut s, "c7", "c5")
+    assert sans(s) == "e4 c5"
+}
+
+test "resigning asks first, and the score and colors follow into the rematch" {
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let s = App { who: 0 }
+    start(mut w, mut s)
+    pull(mut w, mut s, "e2", "e4")
+    assert !s.may_help()
+    click(mut w, mut s, ["root", "page", "pane", "actions", "b", "resign"])
+    assert s.ask == .Some(.Resign) && !s.over()
+    // The alert fades in first.
+    w.input_with(mut s, ui.Input.Tick { now_ns: 1_000_000_000 }, draw, on)
+    redraw(mut w, s)
+    click(mut w, mut s, ["root", "alert", "card", "buttons", "yes"])
+    assert s.ask is .None
+    assert s.over()
+    assert s.first_score == 2
+    assert s.second_score == 0
+    assert s.may_help()
+    click(mut w, mut s, ["root", "page", "pane", "actions", "again"])
+    assert !s.over() && s.first_black && s.name(false) == "Player 2" && s.first_score == 2
+}
+
+test "a game comes back the way it was left, and paused" {
+    let s = App { who: 0, now: 1000 }
+    s.update(.Start, false)
+    for m in ["e2e4", "e7e5", "g1f3"] { if s.pos().read(m) is .Some(x) { s.commit(x, false) }; s.now += 5000 }
+    let text = std.json.encode(s.keep())
+    let k: Option<Kept> = try std.json.decode<Kept>(text)
+    assert !(k is .None)
+    let t = App {}
+    if k is .Some(k) { t.restore(k) }
+    assert sans(t) == "e4 e5 Nf3" && t.ply == 3 && t.paused() && !t.can_move()
+    if t.game is .Some(g) { assert g.time_left(true, 999_999) == 590_000 }
+    t.now = 50_000
+    t.update(.Pause, false)
+    assert !t.paused() && t.can_move()
+    t.update(.Takeback, false)
+    assert sans(t) == "e4 e5"
+}
+
+test "against a bot, only your own men move, and taking back returns to your turn" {
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let s = App { plan: .Bot, who: 0 }
+    start(mut w, mut s)
+    pull(mut w, mut s, "e2", "e4")
+    assert s.bot_to_move() && !s.can_move()
+    pull(mut w, mut s, "e7", "e5")
+    assert sans(s) == "e4"
+    s.bot_plays("c7c5")
+    assert sans(s) == "e4 c5" && s.can_move() && !s.bot_lost
+    s.update(.Takeback, false)
+    assert sans(s) == "" && s.can_move()
+    // As Black, the bot starts, and that move stays.
+    let t = App { plan: .Bot, who: 2 }
+    t.update(.Start, false)
+    assert t.flipped && t.bot_to_move()
+    t.bot_plays("d2d4")
+    t.update(.Takeback, false)
+    assert sans(t) == "d4"
+    t.bot_plays("nonsense")
+    assert t.bot_lost
+}
+
+test "resigning against a bot is always your own loss" {
+    let s = App { plan: .Bot, who: 0 }
+    s.update(.Start, false)
+    if s.pos().read("e2e4") is .Some(m) { s.commit(m, false) }
+    // Even when it's the bot's turn.
+    s.update(.Want(.Resign), false)
+    s.update(.Yes, false)
+    assert s.over() && s.you_score == 0 && s.bot_score == 2 && s.first_score == 0
+}
+
+test "the hunter's remarks mark its brilliant moves and yours, and they are kept" {
+    let s = App { plan: .Bot, bot: 8, who: 0 }
+    s.update(.Start, false)
+    if s.pos().read("e2e4") is .Some(m) { s.commit(m, false) }
+    s.bot_plays("e7e5")
+    s.hear("hope 12 later 3 price 0 looked 80 ms 3000 theirs best")
+    assert !s.shines(1) && !s.shines(2)
+    if s.pos().read("g1f3") is .Some(m) { s.commit(m, false) }
+    s.bot_plays("b8c6")
+    s.hear("brilliant theirs brilliant mine good")
+    assert s.shines(3) && s.shines(4) && !s.shines(2)
+    assert s.cue == .Some(.Brilliant)
+    // A mark can also come a move late.
+    if s.pos().read("f1c4") is .Some(m) { s.commit(m, false) }
+    s.bot_plays("f8c5")
+    s.hear("hope 0.4 later 1.2 price 0.0 looked 80 ms 3000 theirs good mine brilliant")
+    assert s.shines(4) && !s.shines(5) && !s.shines(6)
+    let t = App {}
+    let k: Option<Kept> = try std.json.decode<Kept>(std.json.encode(s.keep()))
+    if k is .Some(k) { t.restore(k) }
+    assert t.bot == 8 && t.shines(3) && t.shines(4) && !t.shines(1)
+    // It has no number behind its name, because it always plays at its best.
+    assert t.name(true) == "Brilliant Komodo"
+}
+
+test "the options for the best moves change what is shown" {
+    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let s = App { plan: .Solo, engine: true }
+    start(mut w, mut s)
+    s.lines = [arena.Line { score: 30, moves: ["e2e4"] }, arena.Line { score: 20, moves: ["d2d4"] }, arena.Line { score: -200, moves: ["g2g4"] }]
+    s.weigh()
+    assert s.tips.len() == 3 && s.tips[0].grade == .Best && s.tips[2].grade == .Bad
+    click(mut w, mut s, ["root", "page", "pane", "best", "head", "tune"])
+    assert s.tuning
+    click(mut w, mut s, ["root", "page", "pane", "best", "style"])
+    assert s.sheet == .Some(.HintStyle)
+    s.update(.Pick(1), false)
+    assert s.hint_style == 1 && s.sheet is .None && s.tips.is_empty()
+    s.picks = ["g2g4", "e2e4"]
+    s.weigh()
+    assert s.tips.len() == 2 && s.tips[0].grade == .Bad && s.tips[1].grade == .Best
+    s.update(.HintCount(false), false); s.update(.HintCount(false), false); s.update(.HintCount(false), false)
+    assert s.hint_count == 1 && s.tips.len() == 1
+}
+
+test "a game saved before there were bots still opens" {
+    let old = "{\"names\":[\"Ann\",\"Ben\"],\"scores\":[3,1],\"first_black\":true,\"solo\":false,\"time\":3,\"who\":1,\"auto_flip\":false,\"sound\":true,\"hints\":true,\"playing\":true,\"base\":600000,\"bonus\":0,\"moves\":[\"e2e4\",\"e7e5\"],\"white_left\":580000,\"black_left\":570000,\"before\":[600000,600000,600000,600000],\"result\":0,\"why\":\"\"}"
+    let k: Option<Kept> = try std.json.decode<Kept>(old)
+    assert !(k is .None)
+    let s = App {}
+    if k is .Some(k) { s.restore(k) }
+    assert s.mode() == .Friend && sans(s) == "e4 e5" && s.first == "Ann" && s.first_score == 3 && s.hint_count == 3
+}

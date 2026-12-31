@@ -1,0 +1,215 @@
+/// Teaches the radar: turns labelled games into examples, and fits the network to them.
+namespace arena.trainer
+
+/// Examples side by side: what the radar saw, and what came of it.
+struct Lessons { x: Vec<f32> = [], y: Vec<f32> = [] }
+
+fn Lessons.len(l: Lessons) -> u64 { l.y.len() / 2 }
+
+/// How many of its own moves ahead a brilliant still counts, and how much less each one.
+const AHEAD: u64 = 6
+const FADE: f32 = 0.87
+
+/// Reads one labelled game. When one side has rating 3400, only that side is of interest.
+fn study(line: str, mut out: Lessons) {
+    let halves = line.split("|")
+    if halves.len() != 2 { return }
+    let words = halves[0].split(" ")
+    let marks = halves[1].trim().split(" ")
+    if marks.len() + 2 != words.len() { return }
+    let good: Vec<bool> = []
+    let scores: Vec<(i64, i64)> = []
+    for m in marks {
+        good.push(m.ends_with("!"))
+        let parts = m.replace("!", "").split("/")
+        scores.push((std.num.parse_i64(parts[0]) ?? 0, if parts.len() > 1 { std.num.parse_i64(parts[1]) ?? 0 } else { 0 }))
+    }
+    let p = arena.chess.Pos.start()
+    for i in 0..marks.len() {
+        if i > 0 {
+            let .Some(m) = p.read(words[i + 2]) else { return }
+            p = p.play(m)
+        }
+        if i < 6 { continue }
+        let bot = words[0] == "3400" || words[1] == "3400"
+        if bot && (words[1] == "3400") != p.black { continue }
+        // Stalemate and mate have no next move.
+        if i + 1 == marks.len() && p.legal().is_empty() { continue }
+        let side: i64 = if p.black { -1 } else { 1 }
+        for v in arena.hunter.see(p, scores[i].0 * side, scores[i].1 * side, i) { out.x.push(v) }
+        let later: f32 = 0.0
+        let worth: f32 = 1.0
+        for k in 1..AHEAD + 1 {
+            let at = i + 2 * k
+            if at < good.len() { if good[at] && worth > later { later = worth } }
+            worth = worth * FADE
+        }
+        out.y.push(if good[i] { 1.0 } else { 0.0 })
+        out.y.push(later)
+    }
+}
+
+/// How well the answers sort the examples: 1 is perfect, 0.5 is guessing.
+fn sorting(said: Vec<f32>, truth: Vec<f32>) -> f64 {
+    let order: Vec<u64> = []
+    for i in 0..said.len() { order.push(i) }
+    order.sort_by { a, b => if said[a] < said[b] { std.Ordering.Less } else if said[a] > said[b] { std.Ordering.Greater } else { std.Ordering.Equal } }
+    let (good, bad, sum): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for rank in 0..order.len() { if truth[order[rank]] > 0.0 { good += 1.0; sum += rank.to_f64() + 1.0 } else { bad += 1.0 } }
+    if good == 0.0 || bad == 0.0 { return 0.5 }
+    (sum - good * (good + 1.0) / 2.0) / (good * bad)
+}
+
+@derive(Copy) struct Report { loss: f64, guess: f64, sorts: [f64; 2], lift: [f64; 2] }
+
+/// Asks the network about examples it has never seen.
+fn exam(net: arena.hunter.Net, l: Lessons) -> Report {
+    let n = l.len()
+    let cells: Vec<f32> = []
+    let said: [Vec<f32>; 2] = [[], []]
+    let truth: [Vec<f32>; 2] = [[], []]
+    let loss: f64 = 0.0
+    let sums: [f64; 2] = [0.0, 0.0]
+    for i in 0..n {
+        let (a, b) = net.run(l.x[i * arena.hunter.SEES..(i + 1) * arena.hunter.SEES], mut cells)
+        let answers: [f32; 2] = [a, b]
+        for k in 0..2u64 {
+            let y = l.y[i * 2 + k].to_f64()
+            let q = std.num.clamp(answers[k].to_f64(), 0.000001, 0.999999)
+            loss -= y * std.f64.ln(q) + (1.0 - y) * std.f64.ln(1.0 - q)
+            sums[k] += y
+            said[k].push(answers[k])
+            truth[k].push(l.y[i * 2 + k])
+        }
+    }
+    let guess: f64 = 0.0
+    let sorts: [f64; 2] = [0.0, 0.0]
+    let lift: [f64; 2] = [0.0, 0.0]
+    for k in 0..2u64 {
+        let rate = std.num.clamp(sums[k] / n.to_f64(), 0.000001, 0.999999)
+        guess -= rate * std.f64.ln(rate) + (1.0 - rate) * std.f64.ln(1.0 - rate)
+        sorts[k] = sorting(said[k], truth[k])
+        // How much more often the truth is good among the twentieth it likes best.
+        let order: Vec<u64> = []
+        for i in 0..n { order.push(i) }
+        order.sort_by { a, b => if said[k][a] > said[k][b] { std.Ordering.Less } else if said[k][a] < said[k][b] { std.Ordering.Greater } else { std.Ordering.Equal } }
+        let top = n / 20 + 1
+        let sum: f64 = 0.0
+        for i in 0..top { sum += truth[k][order[i]].to_f64() }
+        lift[k] = sum / top.to_f64() / rate
+    }
+    Report { loss: loss / n.to_f64(), guess, sorts, lift }
+}
+
+/// Fits a new network to the lessons, a few examples at a time.
+fn teach(mut l: Lessons, trial: Lessons, rounds: u64, seed: u64) -> arena.hunter.Net needs { std.sys.Stdio } {
+    let sees = arena.hunter.SEES
+    let cells = arena.hunter.CELLS
+    let n = l.len()
+    let luck = std.rand.seeded(seed)
+    let net = arena.hunter.Net { mean: [], scale: [], first: [], last: [] }
+    for i in 0..sees {
+        let (sum, square): (f64, f64) = (0.0, 0.0)
+        for k in 0..n { let v = l.x[k * sees + i].to_f64(); sum += v; square += v * v }
+        let mean = sum / n.to_f64()
+        let spread = std.f64.sqrt(std.num.max(square / n.to_f64() - mean * mean, 0.0001))
+        net.mean.push(mean.to_f32())
+        net.scale.push((1.0 / spread).to_f32())
+    }
+    for k in 0..n { for i in 0..sees { l.x[k * sees + i] = (l.x[k * sees + i] - net.mean[i]) * net.scale[i] } }
+    let unseen = Lessons { x: [], y: trial.y.clone() }
+    for k in 0..trial.len() { for i in 0..sees { unseen.x.push((trial.x[k * sees + i] - net.mean[i]) * net.scale[i]) } }
+    for _ in 0..cells * (sees + 1) { net.first.push(luck.normal_f32() * 0.15) }
+    for _ in 0..2 * (cells + 1) { net.last.push(luck.normal_f32() * 0.15) }
+    // It starts from the answer "almost never".
+    net.last[cells] = -4.5
+    net.last[2 * cells + 1] = -3.5
+
+    let size = net.first.len() + net.last.len()
+    let (push, slope, speed): (Vec<f32>, Vec<f32>, Vec<f32>) = (Vec.filled(size, 0.0), Vec.filled(size, 0.0), Vec.filled(size, 0.0))
+    let order: Vec<u64> = []
+    for i in 0..n { order.push(i) }
+    let mid: Vec<f32> = []
+    // With few lessons it learns from fewer at a time, so that it still takes enough steps.
+    let batch: u64 = std.num.clamp(n / 100, 16, 128)
+    let step: u64 = 0
+    let best = net.clone()
+    let least: f64 = 1000.0
+    for round in 0..rounds {
+        luck.shuffle(mut order)
+        let rate: f32 = 0.002 * (1.0 - 0.9 * round.to_f32() / rounds.to_f32())
+        let at: u64 = 0
+        while at + batch <= n {
+            for i in 0..size { push[i] = 0.0 }
+            for k in at..at + batch {
+                let e = order[k]
+                let (a, b) = net.run(l.x[e * sees..(e + 1) * sees], mut mid)
+                let wrong: [f32; 2] = [a - l.y[e * 2], b - l.y[e * 2 + 1]]
+                for o in 0..2u64 {
+                    let row = net.first.len() + o * (cells + 1)
+                    for c in 0..cells { push[row + c] += wrong[o] * mid[c] }
+                    push[row + cells] += wrong[o]
+                }
+                for c in 0..cells {
+                    if mid[c] <= 0.0 { continue }
+                    let back = wrong[0] * net.last[c] + wrong[1] * net.last[cells + 1 + c]
+                    let row = c * (sees + 1)
+                    let from = e * sees
+                    for i in 0..sees { push[row + i] += back * l.x[from + i] }
+                    push[row + sees] += back
+                }
+            }
+            step += 1
+            at += batch
+            let warm: f32 = 1.0 / (1.0 - std.f64.exp(step.to_f64() * std.f64.ln(0.9))).to_f32()
+            let warm2: f32 = 1.0 / (1.0 - std.f64.exp(step.to_f64() * std.f64.ln(0.999))).to_f32()
+            for i in 0..size {
+                let inside = i < net.first.len()
+                let w = if inside { net.first[i] } else { net.last[i - net.first.len()] }
+                let g = push[i] / batch.to_f32()
+                slope[i] = 0.9 * slope[i] + 0.1 * g
+                speed[i] = 0.999 * speed[i] + 0.001 * g * g
+                // The last part keeps the weights small, so that it learns habits and not single games.
+                w -= rate * (slope[i] * warm / (std.f32.sqrt(speed[i] * warm2) + 0.00000001) + 0.02 * w)
+                if inside { net.first[i] = w } else { net.last[i - net.first.len()] = w }
+            }
+        }
+        let r = exam(net, unseen)
+        std.sys.Stdio.eprintln("round ${round + 1}: loss ${r.loss} (guessing ${r.guess}), sorts now ${r.sorts[0]} later ${r.sorts[1]}, top twentieth ${r.lift[0]}x and ${r.lift[1]}x")
+        if r.loss < least { least = r.loss; best = net.clone() }
+    }
+    move best
+}
+
+/// Learns from labelled games and writes the network as a source file.
+fn fit(files: Vec<str>, out: str, rounds: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let (train, trial): (Lessons, Lessons) = (Lessons {}, Lessons {})
+    let count: u64 = 0
+    for f in files {
+        for line in std.sys.Fs.read_text(f)?.lines() {
+            count += 1
+            // One game in ten is only for the exam.
+            if count % 10 == 0 { study(line, mut trial) } else { study(line, mut train) }
+        }
+    }
+    let (now, later): (f64, f64) = (0.0, 0.0)
+    for i in 0..train.len() { now += train.y[i * 2].to_f64(); if train.y[i * 2 + 1] > 0.0 { later += 1.0 } }
+    std.sys.Stdio.eprintln("$count games, ${train.len()} examples to learn from (${now.to_u64()} with a brilliant now, ${later.to_u64()} with one soon) and ${trial.len()} for the exam")
+    let net = teach(mut train, trial, rounds, 7)
+    let s = "/// What the radar has learned. Made by `trainer fit`; don't edit it by hand.\nnamespace arena.hunter\n\npub const LEARNED: [f32; ${arena.hunter.NET_SIZE}] = [\n"
+    let n: u64 = 0
+    for part in [net.mean, net.scale, net.first, net.last] {
+        for v in part {
+            if n % 12 == 0 { s.push("    ") }
+            // Four digits after the point are plenty.
+            let scaled = (v.to_f64() * 10000.0 + if v < 0.0 { -0.5 } else { 0.5 }).to_i64()
+            let size: u64 = if scaled < 0 { (0 - scaled).to_u64() } else { scaled.to_u64() }
+            let tail = "${10000 + size % 10000}"
+            s.push("${if scaled < 0 { "-" } else { "" }}${size / 10000}.${tail[1..]}")
+            n += 1
+            s.push(if n % 12 == 0 { ",\n" } else { ", " })
+        }
+    }
+    s.push("\n]\n")
+    std.sys.Fs.write_atomic(out, std.bytes.of_str(s))?
+}

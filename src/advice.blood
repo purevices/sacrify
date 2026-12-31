@@ -1,0 +1,32 @@
+/// Turns what the engines say into a few moves to show, each with an honest grade.
+namespace arena
+
+@derive(Copy, Eq, Show) pub enum Grade { Best, Good, Fair, Bad }
+
+pub struct Tip { line: Line, grade: Grade }
+
+/// What a line is worth to the side to move, from 0 to 1.
+fn Line.worth(l: Line, black: bool) -> f32 { if black { 1.0 - l.share() } else { l.share() } }
+
+/// The moves to show, in order. `judged` is what Stockfish thinks at full strength, best first. `picks` are the
+/// moves someone with another style or rating would play, or empty to show Stockfish's own.
+///
+/// A grade never depends on the place in the order: it says how much a move gives away against the best one.
+pub fn advise(judged: Vec<Line>, picks: Vec<str>, black: bool, count: u64) -> Vec<Tip> {
+    let tips: Vec<Tip> = []
+    if judged.is_empty() || judged[0].moves.is_empty() { return tips }
+    let top = judged[0].worth(black)
+    let want: Vec<str> = []
+    if picks.is_empty() { for l in judged { if !l.moves.is_empty() { want.push(l.moves[0].clone()) } } } else { want = picks.clone() }
+    for uci in want {
+        if tips.len() == count { break }
+        for l in judged {
+            if l.moves.is_empty() || l.moves[0] != uci { continue }
+            let lost = top - l.worth(black)
+            let grade: Grade = if uci == judged[0].moves[0] { .Best } else if lost <= 0.04 { .Good } else if lost <= 0.12 { .Fair } else { .Bad }
+            tips.push(Tip { line: l.clone(), grade })
+            break
+        }
+    }
+    tips
+}

@@ -1,0 +1,222 @@
+/// Thinking two turns ahead: a move of mine, the replies a person would give, my next move, and the replies to that.
+namespace arena.hunter
+
+/// How many replies it looks at after a move of now, and after one of next time.
+const NEAR_REPLIES: u64 = 10
+const FAR_REPLIES: u64 = 6
+/// How many moves of next time it tries in one position.
+const NEXT_MOVES: u64 = 6
+/// How much of the radar's guess is left for the time after, once a position has been thought through.
+const REST: f64 = 0.7
+
+/// A move of mine that is being thought through.
+struct Idea {
+    /// The spot it is played in.
+    from: u64
+    uci: str
+    chance: f64
+    after: arena.chess.Pos
+    /// How likely the replies are that have been looked at, and those after which there is a brilliant.
+    known: f64 = 0.0
+    hope: f64 = 0.0
+    /// My chance to win after each of those replies, times how likely it is, added up.
+    fair: f64 = 0.0
+}
+
+/// A position in which it is my turn.
+struct Spot {
+    /// The idea that leads here, and how likely the reply is.
+    idea: u64 = 0
+    odd: f64 = 1.0
+    at: arena.chess.Pos
+    /// The moves from the board to here.
+    line: str = ""
+    /// How likely a brilliant is here, and what the radar expects now and of the moves after.
+    shine: f64 = 0.0
+    guess: f64 = 0.0
+    later: f64 = 0.0
+    seen: bool = false
+    /// Whether my moves from here are being tried too, and which ideas they are.
+    wide: bool = false
+    first: u64 = 0
+    count: u64 = 0
+}
+
+pub struct Plan {
+    /// The first spot is the position on the board.
+    spots: Vec<Spot>
+    ideas: Vec<Idea> = []
+    /// How many half-moves the game has had.
+    ply: u64
+    taste: Taste
+    /// The ideas that need replies, and how many of them have been handed out.
+    asking: Vec<u64> = []
+    asked: u64 = 0
+    /// The spots for the scouts, and whether they should look for my moves there instead of a brilliant.
+    scouting: Vec<(u64, bool)> = []
+    scouted: u64 = 0
+}
+
+pub fn Plan.new(here: arena.chess.Pos, ply: u64, taste: Taste) -> Plan { Plan { spots: [Spot { at: here }], ply, taste } }
+
+/// Takes up a move to think through.
+pub fn Plan.consider(mut p: Plan, from: u64, uci: str, chance: f64) {
+    let .Some(m) = p.spots[from].at.read(uci) else { return }
+    let after = p.spots[from].at.play(m)
+    p.ideas.push(Idea { from, uci: uci.clone(), chance, after })
+    // Nothing follows a move that ends the game.
+    if !after.legal().is_empty() { p.asking.push(p.ideas.len() - 1) }
+}
+
+/// Takes in the replies to an idea.
+fn Plan.hear(mut p: Plan, i: u64, replies: Vec<(str, f64)>) {
+    let near = p.ideas[i].from == 0
+    let covered: f64 = 0.0
+    for k in 0..std.num.min(replies.len(), if near { NEAR_REPLIES } else { FAR_REPLIES }) {
+        if covered > if near { 0.93 } else { 0.8 } { break }
+        let (uci, odd) = replies[k].clone()
+        let .Some(m) = p.ideas[i].after.read(uci) else { continue }
+        covered += odd
+        let at = p.ideas[i].after.play(m)
+        // Mate, or a draw.
+        if at.legal().is_empty() { p.ideas[i].known += odd; if !at.in_check() { p.ideas[i].fair += odd * 0.5 }; continue }
+        let line = "${p.spots[p.ideas[i].from].line} ${p.ideas[i].uci} $uci"
+        p.spots.push(Spot { idea: i, odd, at, line: line.trim().clone() })
+        p.scouting.push((p.spots.len() - 1, false))
+    }
+}
+
+/// Whether a spot can be reached next turn.
+fn Plan.near(p: Plan, s: u64) -> bool { p.ideas[p.spots[s].idea].from == 0 }
+
+/// The spot of next turn where a scout saw nothing, but the radar sees the most.
+fn Plan.doubt(p: Plan, checked: Vec<bool>) -> Option<u64> {
+    let pick: Option<u64> = .None
+    let most: f64 = 0.0005
+    for s in 1..p.spots.len() {
+        if checked[s] || !p.spots[s].seen || !p.near(s) { continue }
+        let worth = p.spots[s].odd * p.spots[s].guess
+        if worth > most { most = worth; pick = .Some(s) }
+    }
+    pick
+}
+
+/// Takes in what a scout saw in a spot: is there a brilliant?
+fn Plan.report(mut p: Plan, s: u64, seen: Vec<Seen>, radar: Net) {
+    let i = p.spots[s].idea
+    p.spots[s].seen = true
+    p.spots[s].shine = glow(p.spots[s].at, seen)
+    p.ideas[i].known += p.spots[s].odd
+    p.ideas[i].hope += p.spots[s].odd * p.spots[s].shine
+    p.ideas[i].fair += p.spots[s].odd * if seen.is_empty() { p.ideas[i].chance } else { seen[0].chance }
+    if p.ideas[i].from == 0 && !seen.is_empty() {
+        let second = if seen.len() > 1 { seen[1].chance } else { seen[0].chance }
+        let (guess, later) = radar.ask(p.spots[s].at, score_of(seen[0].chance), score_of(second), p.ply + 2)
+        p.spots[s].guess = guess
+        p.spots[s].later = later
+    }
+}
+
+/// Takes in what the referee said about a spot, which counts for more.
+fn Plan.settle(mut p: Plan, s: u64, shines: bool) {
+    let shine: f64 = if shines { 1.0 } else { 0.0 }
+    p.ideas[p.spots[s].idea].hope += p.spots[s].odd * (shine - p.spots[s].shine)
+    p.spots[s].shine = shine
+}
+
+/// Takes in my best moves in a spot, and picks the ones to try there.
+fn Plan.widen(mut p: Plan, s: u64, seen: Vec<Seen>, radar: Net) {
+    if seen.is_empty() { return }
+    let best = seen[0].chance
+    let tries: Vec<Choice> = []
+    for c in seen {
+        let .Some(m) = p.spots[s].at.read(c.uci) else { continue }
+        if !thinkable(p.taste, best, c.chance, p.ply + 2) { continue }
+        let after = p.spots[s].at.play(m)
+        if after.legal().is_empty() { continue }
+        tries.push(Choice { uci: c.uci.clone(), chance: c.chance, later: expect(p.taste, radar.glance(after, score_of(c.chance), p.ply + 4) ?? 0.05) })
+    }
+    sort_by_trade(mut tries, p.taste, p.ply + 2)
+    p.spots[s].first = p.ideas.len()
+    for k in 0..std.num.min(tries.len(), NEXT_MOVES) { p.consider(s, tries[k].uci, tries[k].chance) }
+    p.spots[s].count = p.ideas.len() - p.spots[s].first
+}
+
+/// The best trades first.
+fn sort_by_trade(mut c: Vec<Choice>, taste: Taste, ply: u64) {
+    c.sort_by { a, b =>
+        let (x, y) = (trade(taste, a, ply), trade(taste, b, ply))
+        if x > y { std.Ordering.Less } else if x < y { std.Ordering.Greater } else { std.Ordering.Equal }
+    }
+}
+
+/// In how many spots my next moves have been tried.
+fn Plan.tried(p: Plan) -> u64 {
+    let n: u64 = 0
+    for s in p.spots { if s.count > 0 { n += 1 } }
+    n
+}
+
+/// How much of my next move from a spot has been thought through, from 0 to 1.
+fn Plan.done(p: Plan, s: u64) -> f64 {
+    if p.spots[s].count == 0 { return 0.0 }
+    let sum: f64 = 0.0
+    for j in p.spots[s].first..p.spots[s].first + p.spots[s].count { sum += std.num.min(p.ideas[j].known / 0.8, 1.0) }
+    sum / p.spots[s].count.to_f64()
+}
+
+/// My chance to win with an idea: partly against the best replies, and partly against those a person would give.
+pub fn Plan.chance(p: Plan, i: u64) -> f64 {
+    let sure = p.ideas[i].chance
+    let known = std.num.min(p.ideas[i].known, 1.0)
+    sure * (1.0 - p.taste.nerve) + (p.ideas[i].fair + (1.0 - known) * sure) * p.taste.nerve
+}
+
+/// How likely the best next move from a spot leads to a brilliant, less what that move costs.
+fn Plan.gain(p: Plan, s: u64) -> f64 {
+    let ids = p.spots[s].first..p.spots[s].first + p.spots[s].count
+    let best: f64 = 0.0
+    for j in ids { best = std.num.max(best, value(p.taste, p.chance(j), p.ply + 2)) }
+    let most: f64 = 0.0
+    for j in ids { most = std.num.max(most, p.ideas[j].hope - (best - value(p.taste, p.chance(j), p.ply + 2)) / p.taste.greed) }
+    most
+}
+
+/// What to expect from a spot when there is no brilliant yet.
+fn Plan.outlook(p: Plan, s: u64) -> f64 {
+    let later = expect(p.taste, p.spots[s].later)
+    if p.done(s) > 0.6 { std.num.min(p.gain(s) + REST * later, 1.0) } else { later }
+}
+
+/// What to expect after each of my moves now: a brilliant at once, and one later on.
+pub fn Plan.sums(p: Plan, moves: u64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    for i in 0..moves { out.push((p.ideas[i].hope, 0.0)) }
+    for s in 1..p.spots.len() {
+        let i = p.spots[s].idea
+        if i < moves && p.ideas[i].from == 0 { out[i].1 += p.spots[s].odd * (1.0 - p.spots[s].shine) * p.outlook(s) }
+    }
+    out
+}
+
+/// The spot that is most worth thinking through next. Likely ones come first, where the radar sees something, after
+/// moves that are good anyway.
+fn Plan.next(p: Plan, moves: u64) -> Option<u64> {
+    let worth: Vec<f64> = []
+    let top: f64 = -100.0
+    let sums = p.sums(moves)
+    for i in 0..moves {
+        let w = trade(p.taste, Choice { uci: "", chance: p.chance(i), hope: sums[i].0, later: sums[i].1 }, p.ply)
+        worth.push(w)
+        top = std.num.max(top, w)
+    }
+    let pick: Option<u64> = .None
+    let most: f64 = -100.0
+    for s in 1..p.spots.len() {
+        let i = p.spots[s].idea
+        if i >= moves || p.ideas[i].from != 0 || p.spots[s].wide || !p.spots[s].seen || p.spots[s].shine > 0.5 { continue }
+        let promise = p.spots[s].odd * p.spots[s].later * p.taste.greed - (top - worth[i]) * 0.25
+        if promise > most { most = promise; pick = .Some(s) }
+    }
+    pick
+}

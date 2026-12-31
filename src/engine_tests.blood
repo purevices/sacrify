@@ -1,0 +1,36 @@
+namespace arena
+
+test "reads a line about the position" {
+    let .Some((at, l)) = read_info("info depth 12 seldepth 15 multipv 2 score cp -31 nodes 22841 time 20 pv c7c5 g1f3", true) else { assert false; return }
+    assert at == 1 && l.depth == 12 && l.score == 31 && l.moves.len() == 2 && l.moves[0] == "c7c5"
+    assert l.text() == "+0.3"
+}
+
+test "reads a mate" {
+    let .Some((_, l)) = read_info("info depth 9 multipv 1 score mate -2 nodes 1 pv a7a6", false) else { assert false; return }
+    assert l.text() == "-M2" && l.share() == 0.0
+}
+
+test "leaves out bounds and other talk" {
+    assert read_info("info depth 20 multipv 1 score cp -20 upperbound nodes 4 pv e7e5", false) is .None
+    assert read_info("info string hello", false) is .None
+    assert read_info("info depth 5 currmove e2e4 currmovenumber 1", false) is .None
+}
+
+/// Runs the real engine, when it is there.
+test "finds a mate, and changes its mind when the position does" {
+    provide { std.sys.Host } {
+        let e: Option<Engine> = try Engine.open(["dist/stockfish.exe"], "")
+        let .Some(e) = move e else { return }
+        e.look_at("position startpos moves e2e4", true, "", 4000)
+        e.look_at("position startpos moves f2f3 e7e5 g2g4", true, "", 4000)
+        let found = false
+        for _i in 0..200u64 {
+            let _ = e.listen()
+            if !e.lines.is_empty() { if e.lines[0].mate && e.lines[0].moves[0] == "d8h4" { found = true; break } }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        Engine.drop(move e)
+        assert found
+    }
+}

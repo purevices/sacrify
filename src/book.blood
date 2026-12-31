@@ -1,0 +1,58 @@
+/// Opening books in the Polyglot format: which moves were played from a position, and how often.
+namespace arena
+
+/// The number a book files a position under.
+pub fn book_key(p: arena.chess.Pos) -> u64 {
+    let key: u64 = 0
+    for sq in 0..64u64 {
+        let man = p.men[sq]
+        if man == 0 { continue }
+        let kind = (arena.chess.kind(man) - 1).to_u64() * 2 + if arena.chess.is_black(man) { 0 } else { 1 }
+        key = key ^ KEYS[kind * 64 + sq]
+    }
+    let rights: [u8; 4] = [1, 2, 4, 8]
+    for i in 0..4u64 { if p.castle & rights[i] != 0 { key = key ^ KEYS[768 + i] } }
+    if p.ep != arena.chess.NO_SQUARE { key = key ^ KEYS[772 + arena.chess.file(p.ep).to_u64()] }
+    if p.black { key } else { key ^ KEYS[780] }
+}
+
+/// `n` bytes from `at` as one number, the biggest part first.
+fn big(b: Vec<u8>, at: u64, n: u64) -> u64 {
+    let x: u64 = 0
+    for i in at..at + n { x = x * 256 + b[i].to_u64() }
+    x
+}
+
+/// A move from the book for this position, or `.None` when it has none. Moves that were played more often come up
+/// more often, and `luck` decides between them.
+pub fn book_move(book: Vec<u8>, p: arena.chess.Pos, luck: u64) -> Option<arena.chess.Move> {
+    let key = book_key(p)
+    // Each entry is 16 bytes, sorted by key. This finds the first one that isn't before ours.
+    let (lo, hi): (u64, u64) = (0, book.len() / 16)
+    let count = hi
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if big(book, mid * 16, 8) < key { lo = mid + 1 } else { hi = mid }
+    }
+    let legal = p.legal()
+    let found: Vec<(arena.chess.Move, u64)> = []
+    let total: u64 = 0
+    while lo < count && big(book, lo * 16, 8) == key {
+        let bits = big(book, lo * 16 + 8, 2)
+        let weight = big(book, lo * 16 + 10, 2)
+        lo += 1
+        let from = (bits / 64 % 64).to_u8()
+        let to = (bits % 64).to_u8()
+        let promo = bits / 4096 % 8
+        // Books write castling as the king taking its own rook.
+        if arena.chess.kind(p.at(from)) == arena.chess.KING && p.at(to) != 0 && arena.chess.is_black(p.at(to)) == p.black {
+            to = if to > from { from + 2 } else { from - 2 }
+        }
+        let m = arena.chess.Move { from, to, promo: if promo == 0 { 0 } else { promo.to_u8() + 1 } }
+        if weight > 0 && legal.contains(m) { found.push((m, weight)); total += weight }
+    }
+    if total == 0 { return .None }
+    let at = luck % total
+    for (m, weight) in found { if at < weight { return .Some(m) } else { at -= weight } }
+    .None
+}

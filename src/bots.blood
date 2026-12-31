@@ -1,0 +1,68 @@
+/// The engines to play against, and how each of them is told to play.
+namespace arena
+
+pub struct Bot {
+    name: str
+    about: str
+    /// Its script in the `bots` folder. Empty for the Stockfish beside the app.
+    script: str
+    /// Whether it has personalities.
+    styles: bool = false
+    /// It hunts for brilliant moves. The rating is then the other player's, and tells it what to expect.
+    hunts: bool = false
+    /// The ratings it can play at, or 0 when it only plays its best.
+    low: u64 = 0
+    high: u64 = 0
+}
+
+pub fn bots() -> Vec<Bot> {
+    [
+        Bot { name: "Komodo", about: "Has real personalities, and plays at any level.", script: "komodo.js", styles: true, low: 400, high: 3400 }
+        Bot { name: "Maia 3", about: "A network that plays the way people of that rating do, mistakes included.", script: "maia.js", low: 600, high: 2600 }
+        Bot { name: "Stockfish 19", about: "The strongest engine there is.", script: "", low: 1400, high: 3000 }
+        Bot { name: "Torch", about: "Chess.com's own engine. Always at full strength.", script: "torch.js" }
+        Bot { name: "Stockfish 11", about: "The last Stockfish without a neural network. Always at full strength.", script: "stockfish11.js" }
+        Bot { name: "Stockfish 6", about: "Stockfish from 2015. Always at full strength.", script: "stockfish6.js" }
+        Bot { name: "Lozza", about: "A small engine made for browsers. Always at full strength.", script: "lozza.js" }
+        Bot { name: "Wukong", about: "A hobby engine, and the weakest one here at full strength.", script: "wukong.js" }
+        Bot { name: "Brilliant Komodo", about: "Komodo at 3400, hunting for brilliant moves. It gives up some of its lead to set one up. Your Elo tells it which mistakes to expect.", script: "hunter", hunts: true, low: 600, high: 2600 }
+    ]
+}
+
+/// Komodo's personalities. The first is its normal one.
+pub const STYLES: [str; 7] = ["Balanced", "Aggressive", "Positional", "Defensive", "Active", "Endgame", "Human"]
+
+pub const BOOKS: [(str, str); 9] = [
+    ("None", ""), ("Tal", "tal.bin"), ("Gambit", "gambit.bin"), ("Kasparov", "kasparov.bin"), ("Fischer", "fischer.bin")
+    ("Karpov", "karpov.bin"), ("Komodo", "komodo.bin"), ("Rodent", "rodent.bin"), ("Titans", "titans.bin")
+]
+
+/// How to start a bot. The scripts come from someone else, so they may only read their own folder.
+pub fn Bot.command(b: Bot, folder: str) -> Vec<str> {
+    if b.script.is_empty() { return ["${folder}stockfish.exe"] }
+    let home = "${folder}bots"
+    if b.hunts { return ["${folder}hunter.exe", home] }
+    ["$home\\node.exe", "--permission", "--allow-fs-read=$home", "$home\\${b.script}"]
+}
+
+pub fn komodo_options(style: u64, elo: u64, lines: u64) -> str {
+    let name = if style == 0 { "Default" } else { STYLES[style].clone() }
+    let limit = if elo == 0 { "setoption name UCI LimitStrength value false\n" } else { "setoption name UCI LimitStrength value true\nsetoption name UCI Elo value $elo\n" }
+    "setoption name Hash value 64\nsetoption name MultiPV value $lines\nsetoption name Personality value $name\n$limit"
+}
+
+/// What to tell a bot before it thinks. A rating of 0 means its best.
+pub fn Bot.options(b: Bot, style: u64, elo: u64) -> str {
+    if b.styles { return komodo_options(style, elo, 1) }
+    if b.high == 0 { return "" }
+    if b.script.is_empty() {
+        return if elo == 0 { "setoption name UCI_LimitStrength value false\n" } else { "setoption name UCI_LimitStrength value true\nsetoption name UCI_Elo value $elo\n" }
+    }
+    "setoption name ${if b.hunts { "Opponent" } else { "UCI_Elo" }} value ${if elo == 0 { b.high } else { elo }}\n"
+}
+
+/// The next rating up or down in steps of 200, where 0 is above all of them.
+pub fn next_elo(elo: u64, up: bool, low: u64, high: u64) -> u64 {
+    if up { return if elo == 0 || elo + 200 > high { 0 } else { elo + 200 } }
+    if elo == 0 { high } else if elo < low + 200 { low } else { elo - 200 }
+}

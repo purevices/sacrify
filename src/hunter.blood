@@ -1,0 +1,96 @@
+/// The brilliant hunter: a chess engine that wants moves Chess.com calls brilliant.
+///
+/// Komodo finds the good moves, the referee (Chess.com's own review engine) says which of them are brilliant,
+/// Maia guesses how a person will reply, and Stockfish scouts ahead. If there is a brilliant, the hunter plays it. If
+/// there is none, it plays the move that makes one likely in its next two turns, and pays for that with a little of its
+/// advantage, if it can afford to.
+///
+/// A brilliant is always the best move, or as good as the best. Only the quiet moves before it may be worse.
+/// And a game that is already won has no brilliants left in it, so the hunter doesn't hurry to win.
+namespace arena.hunter
+
+/// A move the hunter may play.
+pub struct Choice {
+    uci: str
+    /// How likely the hunter is to win after it, from 0 to 1.
+    chance: f64
+    /// How likely it is to have a brilliant next time, from 0 to 1.
+    hope: f64 = 0.0
+    /// How likely it is to have one after that.
+    later: f64 = 0.0
+}
+
+/// How the hunter weighs hope against winning. These numbers were found by playing matches.
+@derive(Copy) pub struct Taste {
+    /// What a sure brilliant is worth, in chances to win.
+    greed: f64 = 0.5
+    /// How much more often brilliants come than the radar says. It has learned from games in which nobody hunted.
+    dream: f64 = 4.0
+    /// The most it pays at once.
+    purse: f64 = 0.12
+    /// How far it counts on the replies a person would give. At 0, it expects the best reply to everything.
+    nerve: f64 = 0.5
+    /// It never plays itself below this.
+    floor: f64 = 0.42
+    /// Above this it is winning anyway, and being further ahead is only worth a share of what it was: `extra`.
+    enough: f64 = 0.75
+    extra: f64 = 0.1
+}
+
+/// The chance to win at a score in hundredths of a pawn. One pawn up is about 0.59. Only a mate is worth more than 0.999.
+pub fn chance_of(score: i64) -> f64 { 0.001 + 0.998 / (1.0 + std.f64.exp(0.0 - score.to_f64() * 0.00368208)) }
+
+/// The same for a forced mate in so many moves, or against it when the number is negative. A quicker one is better.
+pub fn mating(moves: i64) -> f64 {
+    let far = std.num.min(if moves < 0 { 0 - moves } else { moves }, 90).to_f64() * 0.00001
+    if moves > 0 { 1.0 - far } else { far }
+}
+
+/// The other way round: the score that gives this chance.
+pub fn score_of(chance: f64) -> i64 {
+    let c = std.num.clamp((chance - 0.001) / 0.998, 0.0001, 0.9999)
+    (std.f64.ln(c / (1.0 - c)) / 0.00368208).to_i64()
+}
+
+/// How much it still wants to wait for a brilliant, after so many moves of both sides. A game has to end some time.
+pub fn patience(ply: u64) -> f64 { std.num.clamp((130.0 - ply.to_f64()) / 60.0, 0.0, 1.0) }
+
+/// What a chance to win is worth to it.
+pub fn value(taste: Taste, chance: f64, ply: u64) -> f64 {
+    if chance <= taste.enough { return chance }
+    taste.enough + (chance - taste.enough) * (1.0 - patience(ply) * (1.0 - taste.extra))
+}
+
+/// Whether a move is still worth thinking about, when the best one has the chance `best`.
+pub fn affordable(taste: Taste, best: f64, chance: f64, ply: u64) -> bool {
+    // When it is losing, it looks for the best move and nothing else.
+    if best < taste.floor { return best - chance < 0.01 }
+    chance >= taste.floor && value(taste, best, ply) - value(taste, chance, ply) <= taste.purse
+}
+
+/// Whether to look at a move at all, before it is known how people would reply. It may turn out better than it seems.
+pub fn thinkable(taste: Taste, best: f64, chance: f64, ply: u64) -> bool {
+    affordable(Taste { purse: taste.purse * (1.0 + taste.nerve * 1.5), floor: taste.floor - taste.nerve * 0.16, ..taste }, best, chance, ply)
+}
+
+/// How good the trade between hope and winning chances is.
+pub fn trade(taste: Taste, c: Choice, ply: u64) -> f64 { (c.hope + c.later) * taste.greed * patience(ply) + value(taste, c.chance, ply) }
+
+/// What the radar's guess means for the hunter: how likely a brilliant is in its next few turns.
+pub fn expect(taste: Taste, guess: f64) -> f64 { 1.0 - std.f64.exp(0.0 - taste.dream * guess) }
+
+/// Picks the best trade. The choices are never empty.
+pub fn weigh(taste: Taste, best: f64, ply: u64, choices: Vec<Choice>) -> u64 {
+    let bright: f64 = 0.0
+    for c in choices { bright = std.num.max(bright, c.hope + c.later) }
+    // When it has won and nothing is in sight, it gets it over with.
+    let finish = best > 0.9 && bright < 0.06
+    let pick: u64 = 0
+    let top: f64 = -100.0
+    for i in 0..choices.len() {
+        if !affordable(taste, best, choices[i].chance, ply) && choices[i].chance < best { continue }
+        let worth = if finish { choices[i].chance } else { trade(taste, choices[i], ply) }
+        if worth > top { top = worth; pick = i }
+    }
+    pick
+}

@@ -1,0 +1,127 @@
+namespace arena
+
+fn after(moves: str) -> arena.chess.Pos {
+    let p = arena.chess.Pos.start()
+    for w in moves.split(" ") { if p.read(w) is .Some(m) { p = p.play(m) } }
+    p
+}
+
+/// The examples from the description of the Polyglot format.
+test "files positions the way Polyglot does" {
+    assert book_key(arena.chess.Pos.start()) == 0x463b96181691fc9c
+    assert book_key(after("e2e4")) == 0x823c9b50fd114196
+    assert book_key(after("e2e4 d7d5 e4e5 f7f5")) == 0x22a48b5a8e47ff78
+    assert book_key(after("e2e4 d7d5 e4e5 f7f5 e1e2 e8f7")) == 0x00fdd303c946bdd9
+    assert book_key(after("a2a4 b7b5 h2h4 b5b4 c2c4")) == 0x3c8123ea7b067637
+}
+
+test "every book has a move for the start, and they are all legal" {
+    provide { std.sys.Host } {
+        for (name, file) in BOOKS {
+            if file.is_empty() { continue }
+            let b: Option<Vec<u8>> = try std.sys.Fs.read("dist/bots/$file")
+            let .Some(b) = b else { continue }
+            let p = arena.chess.Pos.start()
+            let n: u64 = 0
+            while n < 40 { if book_move(b, p, n * 7919) is .Some(m) { assert p.legal().contains(m); p = p.play(m); n += 1 } else { break } }
+            assert n > 0
+        }
+    }
+}
+
+fn line(uci: str, score: i64) -> Line { Line { depth: 10, score, moves: [uci.clone()] } }
+
+test "grades by what a move gives away, not by its place" {
+    let judged: Vec<Line> = [line("a2a3", 40), line("b2b3", 30), line("c2c3", -40), line("d2d3", -300)]
+    let plain = advise(judged, [], false, 3)
+    assert plain.len() == 3 && plain[0].grade == .Best && plain[1].grade == .Good && plain[2].grade == .Fair
+    let odd = advise(judged, ["d2d3", "b2b3", "a2a3"], false, 5)
+    assert odd.len() == 3 && odd[0].grade == .Bad && odd[1].grade == .Good && odd[2].grade == .Best
+    // For Black, a low score is a good one.
+    let black = advise([line("a7a6", -50), line("b7b6", 200)], [], true, 3)
+    assert black[0].grade == .Best && black[1].grade == .Bad
+}
+
+test "ratings go up to full strength and down to the lowest" {
+    assert next_elo(3400, true, 400, 3400) == 0 && next_elo(0, true, 400, 3400) == 0
+    assert next_elo(0, false, 600, 2600) == 2600 && next_elo(600, false, 600, 2600) == 600
+    assert next_elo(1200, true, 400, 3400) == 1400
+}
+
+/// Runs the real bots, when they are there. Each has to answer a real position with a legal move.
+fn answers(i: u64) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let b = bots()[i].clone()
+    let folder = "dist\\"
+    let there: Option<u64> = if b.script.is_empty() { .Some(1) } else { let t: Option<Vec<u8>> = try std.sys.Fs.read("${folder}bots\\${b.script}"); if t is .Some(t) { .Some(t.len()) } else { .None } }
+    if there is .None { return true }
+    let e: Option<Engine> = try Engine.open(b.command(folder), "")
+    let .Some(e) = move e else { return false }
+    let p = after("e2e4 e7e5 g1f3 b8c6 f1c4 f8c5")
+    e.look_at("position startpos moves e2e4 e7e5 g1f3 b8c6 f1c4 f8c5", false, b.options(1, 1400), 300)
+    let ok = false
+    for _i in 0..1500u64 {
+        let _ = e.listen()
+        if !e.best.is_empty() { ok = !(p.read(e.best) is .None); break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    Engine.drop(move e)
+    ok
+}
+
+test "Komodo and Maia answer" { provide { std.sys.Host } { assert answers(0); assert answers(1) } }
+test "Stockfish 19 and Torch answer" { provide { std.sys.Host } { assert answers(2); assert answers(3) } }
+test "Stockfish 11 and 6 answer" { provide { std.sys.Host } { assert answers(4); assert answers(5) } }
+test "Lozza and Wukong answer" { provide { std.sys.Host } { assert answers(6); assert answers(7) } }
+
+/// What the hunter plays after these moves, and its remark about it.
+fn hunted(moves: str) -> (str, str) needs { std.sys.Process, std.sys.Clock } {
+    let b = bots()[8].clone()
+    let e: Option<Engine> = try Engine.open(b.command("dist\\"), "")
+    let .Some(e) = move e else { return ("", "") }
+    e.look_at("position startpos moves $moves", false, b.options(0, 1400), 4000)
+    for _i in 0..1500u64 {
+        let _ = e.listen()
+        if !e.best.is_empty() || e.gone { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    let said = (e.best.clone(), e.note.clone())
+    Engine.drop(move e)
+    said
+}
+
+fn have_hunter() -> bool needs { std.sys.Fs } { let there: Option<Vec<u8>> = try std.sys.Fs.read("dist/hunter.exe"); !(there is .None) }
+
+/// The end of Morphy's most famous game: he gives his queen, and mates with the next move.
+const OPERA: str = "e2e4 e7e5 g1f3 d7d6 d2d4 c8g4 d4e5 g4f3 d1f3 d6e5 f1c4 g8f6 f3b3 d8e7 b1c3 c7c6 c1g5 b7b5 c3b5 c6b5 c4b5 b8d7 e1c1 a8d8 d1d7 d8d7 h1d1 e7e6 b5d7 f6d7"
+
+test "the hunter plays a famous brilliant and knows that it is one" {
+    provide { std.sys.Host } {
+        if !have_hunter() { return }
+        let (best, note) = hunted(OPERA)
+        assert best == "b3b8" && note.starts_with("brilliant")
+    }
+}
+
+test "the hunter doesn't let a mate go when there is nothing better to wait for" {
+    provide { std.sys.Host } {
+        if !have_hunter() { return }
+        let (best, _) = hunted("$OPERA b3b8 d7b8")
+        assert best == "d1d8"
+    }
+}
+
+test "the hunter thinks ahead when there is no brilliant yet" {
+    provide { std.sys.Host } {
+        if !have_hunter() { return }
+        let (best, note) = hunted("e2e4 e7e5 g1f3 d7d6 f1c4 c8g4")
+        assert !best.is_empty() && note.starts_with("hope ")
+        let words = note.split(" ")
+        let (looked, tried): (u64, u64) = (0, 0)
+        for i in 0..words.len() - 1 {
+            if words[i] == "looked" { looked = std.num.parse_u64(words[i + 1]) ?? 0 }
+            if words[i] == "tried" { tried = std.num.parse_u64(words[i + 1]) ?? 0 }
+        }
+        // Many replies, and its own moves after some of them.
+        assert looked > 60 && tried > 0
+    }
+}

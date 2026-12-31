@@ -1,0 +1,149 @@
+/// The hunter as a program of its own, which speaks UCI like any chess engine.
+namespace arena.hunter
+
+extern service Kernel {
+    fn own_process() -> u64 = "GetCurrentProcess"
+    fn set_priority(process: u64, class: u32) -> i32 = "SetPriorityClass"
+}
+
+/// Below everything the user does. The engines it starts get the same, so the computer stays quick while they think.
+const BACKGROUND: u32 = 0x4000
+
+/// The game as the hunter was told it.
+struct Board { line: Vec<arena.chess.Pos>, moves: Vec<str> }
+
+fn read_board(words: Vec<str>) -> Board {
+    let b = Board { line: [arena.chess.Pos.start()], moves: [] }
+    let on = false
+    for w in words {
+        if w == "moves" { on = true; continue }
+        if on && !b.push(w) { break }
+    }
+    move b
+}
+
+/// Plays a move, if it is one.
+fn Board.push(mut b: Board, uci: str) -> bool {
+    let p = b.line[b.line.len() - 1]
+    let .Some(m) = p.read(uci) else { return false }
+    b.line.push(p.play(m))
+    b.moves.push(uci.clone())
+    true
+}
+
+/// As a percentage with one digit after the point.
+fn percent(x: f64) -> str { let n = std.num.clamp((x * 1000.0 + 0.5).to_i64(), 0i64, 1000i64); "${n / 10}.${n % 10}" }
+
+fn reply(d: Decision) -> str {
+    let remark = if d.brilliant { "brilliant" } else { "hope ${percent(d.hope)} later ${percent(d.later)} price ${percent(d.best - d.chance)} looked ${d.looked} tried ${d.tried} ms ${d.ms}" }
+    "info depth 1 score cp ${score_of(d.chance)} pv ${d.uci}\ninfo string $remark${if d.theirs.is_empty() { "" } else { " theirs ${d.theirs}" }}${if d.mine.is_empty() { "" } else { " mine ${d.mine}" }}\nbestmove ${d.uci}\n"
+}
+
+/// What it worked out while the other side was thinking: an answer to a move they may make.
+struct Thought { moves: str, answer: Decision }
+
+/// How many answers it prepares, and how long it takes for each.
+const PREPARES: u64 = 5
+const PREPARE_MS: u64 = 5_000
+
+/// The options that shape its play.
+struct Wishes { human: u64 = 1500, taste: Taste, ponder: bool = true }
+
+fn Wishes.set(mut w: Wishes, name: str, value: str) {
+    match name {
+        "Opponent" => w.human = std.num.parse_u64(value) ?? w.human
+        "Ponder" => w.ponder = value == "true"
+        "Dream" => w.taste.dream = std.num.parse_f64(value) ?? w.taste.dream
+        "Greed" => w.taste.greed = std.num.parse_f64(value) ?? w.taste.greed
+        "Purse" => w.taste.purse = std.num.parse_f64(value) ?? w.taste.purse
+        "Enough" => w.taste.enough = std.num.parse_f64(value) ?? w.taste.enough
+        "Extra" => w.taste.extra = std.num.parse_f64(value) ?? w.taste.extra
+        "Nerve" => w.taste.nerve = std.num.parse_f64(value) ?? w.taste.nerve
+        "Floor" => w.taste.floor = std.num.parse_f64(value) ?? w.taste.floor
+        _ => {}
+    }
+}
+
+/// When nobody listens anymore, the input ends too, and with it the program.
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text)) }
+
+/// Works out answers to the likeliest replies, until something arrives.
+fn prepare(mut pack: Pack, mut b: Board, played: str, w: Wishes, halt: std.sync.Atomic<bool>) -> Vec<Thought> needs { std.sys.Clock, std.sys.Process } {
+    let out: Vec<Thought> = []
+    if !b.push(played) || b.line[b.line.len() - 1].legal().is_empty() { return out }
+    for (uci, odd) in pack.replies(b.line[b.line.len() - 1], w.human, now() + 2000) {
+        if out.len() >= PREPARES || odd < 0.03 || halt.load(.Acquire) { break }
+        if !b.push(uci) { continue }
+        let answer = pack.decide(b.line, b.moves, w.human, w.taste, PREPARE_MS, halt)
+        // One that was cut short isn't worth keeping.
+        if !halt.load(.Acquire) { out.push(Thought { moves: std.text.join(b.moves, " "), answer: move answer }) }
+        b.line.truncate(b.line.len() - 1)
+        b.moves.truncate(b.moves.len() - 1)
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Kernel } {
+        let args = std.os.args()
+        if args.is_empty() { std.sys.Stdio.eprintln("hunter BOTS_FOLDER [REFEREES MAIAS SCOUTS]"); return }
+        let team = Team {}
+        if args.len() > 3 {
+            let count: Vec<u64> = []
+            for word in args[1..4] { count.push(std.num.clamp(std.num.parse_u64(word) ?? 1, 1u64, 12u64)) }
+            team = Team { referees: count[0], maias: count[1], scouts: count[2] }
+        }
+        let _ = Kernel.set_priority(Kernel.own_process(), BACKGROUND)
+        let pack = Pack.open(args[0], team)?
+        defer { Pack.drop(move pack) }
+        let never = std.sync.Atomic.new(false)
+        pack.warm(never)
+        let board = read_board([])
+        let w = Wishes { taste: Taste {} }
+        let ready: Vec<Thought> = []
+        // Whatever arrives while it thinks makes it stop.
+        let halt = std.sync.Atomic.new(false)
+        let lines = std.sync.Channel.new<str>(0)
+        defer { std.sync.Channel.release(move lines) }
+        scope {
+            let reader = fork {
+                let input = std.io.StdinLineReader.new(std.io.Options {})
+                loop {
+                    let line: Option<Option<str>> = try input.next_line()
+                    let .Some(.Some(said)) = line else { break }
+                    let last = said.trim() == "quit"
+                    halt.store(true, .Release)
+                    let _ = lines.try_send(move said)
+                    if last { break }
+                }
+                halt.store(true, .Release)
+                std.sync.Channel.close(lines)
+            }
+            loop {
+                let line: Option<str> = try lines.recv()
+                let .Some(said) = line else { break }
+                let words = said.trim().split(" ")
+                match words[0] {
+                    "uci" => say("id name Brilliant Komodo\noption name Opponent type spin default 1500 min 600 max 2600\noption name Ponder type check default true\nuciok\n")
+                    "isready" => say("readyok\n")
+                    "setoption" => if words.len() >= 5 { w.set(words[2], words[4]) }
+                    "position" => board = read_board(words)
+                    "go" => {
+                        let think: u64 = 4000
+                        for i in 0..words.len() { if words[i] == "movetime" && i + 1 < words.len() { think = std.num.parse_u64(words[i + 1]) ?? think } }
+                        let d: Option<Decision> = .None
+                        let so_far = std.text.join(board.moves, " ")
+                        for t in ready { if t.moves == so_far { d = .Some(t.answer.clone()) } }
+                        halt.store(false, .Release)
+                        let d = d ?? pack.decide(board.line, board.moves, w.human, w.taste, think, halt)
+                        say(reply(d))
+                        ready = if w.ponder { prepare(mut pack, mut board, d.uci, w, halt) } else { [] }
+                    }
+                    "quit" => break
+                    _ => {}
+                }
+            }
+            std.tasks.Task.join_ok(move reader)
+        }
+    }
+}

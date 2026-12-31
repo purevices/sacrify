@@ -1,0 +1,142 @@
+/// Chess.com's own review engine, which runs offline as a program beside the app. It is the one that says "brilliant".
+namespace arena.hunter
+
+@derive(std.Json) struct SaidMove {
+    @std.Json(rename: "moveLan") uci: Option<str> = .None
+    classification: Option<str> = .None
+}
+@derive(std.Json) struct SaidLine { cp: Option<i64> = .None, pv: Option<Vec<str>> = .None }
+@derive(std.Json) struct SaidPosition {
+    @std.Json(rename: "classificationName") class: Option<str> = .None
+    @std.Json(rename: "bestMove") best: Option<SaidMove> = .None
+    evals: Option<Vec<SaidLine>> = .None
+}
+@derive(std.Json) struct Said { positions: Vec<SaidPosition> = [] }
+
+/// What the referee thinks of the last move of a line, and of the position after it.
+/// Scores are in hundredths of a pawn for White. A mate counts as about 32000.
+pub struct Verdict {
+    class: str = ""
+    score: i64 = 0
+    /// The best next move, how it would be called, and what the second best is worth.
+    next: str = ""
+    next_class: str = ""
+    second: Option<i64> = .None
+}
+
+pub linear struct Referee {
+    child: std.sys.IoChild
+    heard: std.bytes.Bytes
+    /// The position its game starts from. Questions about the same game are quicker.
+    base: str = ""
+    /// The question it is working on, or none.
+    job: Option<u64> = .None
+    gone: bool = false
+}
+
+/// How far it looks ahead. Chess.com itself looks about 18 moves deep, and the labels hardly differ from 12 on.
+pub const DEPTH: u64 = 12
+
+/// Its settings, which every new game puts back to normal.
+fn settings(elo: u64, depth: u64) -> str {
+    "setoption name UseDeclarativePositionCommand value true
+setoption name HandleContinuations value true
+setoption name HandleContinuationsDepth value $depth
+setoption name ServeCommandV2 value true
+setoption name ClassificationV3 value true
+setoption name UseRatingRanges value true
+setoption name WhiteElo value $elo
+setoption name BlackElo value $elo
+"
+}
+
+pub fn Referee.open(command: Vec<str>) -> Referee needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(std.sys.argv_command(command), std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
+    })?
+    let r = Referee { child: move child, heard: std.bytes.Bytes.new() }
+    // It only starts a new game from another position when it already knows these settings.
+    r.say("uci\n${settings(ELO, DEPTH)}")
+    move r
+}
+
+pub fn Referee.drop(move r: Referee) needs { std.sys.Process } {
+    let Referee { child, .. } = move r
+    std.sys.IoChild.abort(move child)
+}
+
+fn Referee.say(mut r: Referee, text: str) {
+    let sent = try r.child.write_all(std.bytes.of_str(text))
+    if sent.is_err() { r.gone = true }
+}
+
+/// Asks about the last of `moves`, played one after the other from `base`.
+/// `base` should lie a few moves back: whether a move ignores a threat depends on the moves before it.
+pub fn Referee.ask(mut r: Referee, job: u64, base: str, moves: str, elo: u64, depth: u64) {
+    let key = "$base|$elo|$depth"
+    if r.base != key {
+        r.base = key
+        r.say("ucinewgame\n${settings(elo, depth)}")
+    }
+    r.job = .Some(job)
+    r.say("position fen $base moves $moves\nfetch analysis\n")
+}
+
+/// Takes in what it said, without waiting. The answer, once it is there, comes with the number of its question.
+/// It has a verdict for the base and for the position after each move. It is empty if the referee gave up.
+pub fn Referee.listen(mut r: Referee) -> Option<(u64, Vec<Verdict>)> {
+    let .Some(job) = r.job else { return .None }
+    while !r.gone {
+        let n: Option<u64> = try r.child.read_stdout_within(mut r.heard, 0)
+        let .Some(n) = n else { break }
+        if n == 0 { r.gone = true }
+    }
+    if r.heard.is_empty() || r.heard.view_of()[r.heard.len() - 1] != 10 { return .None }
+    let text = std.text.from_utf8_lossy(r.heard)
+    for line in text.lines() {
+        if !line.starts_with("json {") { continue }
+        r.heard.clear()
+        r.job = .None
+        return .Some((job, read_verdicts(line[5..])))
+    }
+    .None
+}
+
+/// Chess.com only calls its own first choice brilliant. A move that costs more than this much of the chance to win
+/// isn't one, even when the referee says so.
+const SLIP: f64 = 0.02
+
+/// The verdict on the last of `moves`, played from `base`. A brilliant that Chess.com wouldn't give counts as good.
+fn on_last(all: Vec<Verdict>, base: str, moves: str) -> Option<Verdict> {
+    if all.is_empty() { return .None }
+    let v = all[all.len() - 1].clone()
+    if v.class == "brilliant" && all.len() > 1 {
+        let words = moves.split(" ")
+        let black = base.contains(" b ") == (words.len() % 2 == 1)
+        let side: i64 = if black { -1 } else { 1 }
+        let before = all[all.len() - 2].clone()
+        if before.next != words[words.len() - 1] && chance_of(before.score * side) - chance_of(v.score * side) > SLIP { v.class = "good" }
+    }
+    .Some(v)
+}
+
+/// Reads the referee's report about a line of moves.
+pub fn read_verdicts(json: str) -> Vec<Verdict> {
+    let out: Vec<Verdict> = []
+    let said: Option<Said> = try std.json.decode<Said>(json)
+    let .Some(said) = said else { return out }
+    for p in said.positions {
+        let v = Verdict {}
+        if p.class is .Some(c) { v.class = c.clone() }
+        if p.best is .Some(b) {
+            if b.uci is .Some(m) { v.next = m.clone() }
+            if b.classification is .Some(c) { v.next_class = c.clone() }
+        }
+        if p.evals is .Some(lines) {
+            if lines.len() > 0 { v.score = lines[0].cp ?? 0 }
+            if lines.len() > 1 { v.second = lines[1].cp }
+        }
+        out.push(move v)
+    }
+    out
+}

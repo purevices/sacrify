@@ -1,0 +1,87 @@
+namespace arena.hunter
+
+
+priv fn offered(fen: str, uci: str) -> i64 {
+    let p = arena.chess.Pos.from_fen(fen)
+    let .Some(m) = p.read(uci) else { return -99 }
+    offer(p, m)
+}
+
+test "what a move gives up" {
+    // Fischer lets his queen be taken for a bishop.
+    assert offered("r3r1k1/pp3pbp/1qp3p1/2B5/2BP2b1/Q1n2N2/P4PPP/3R1K1R b - - 3 17", "g4e6") == 6
+    // Morphy's queen on b8, protected by nobody.
+    assert offered("4kb1r/p2n1ppp/4q3/4p1B1/4P3/1Q6/PPP2PPP/2KR4 w k - 1 16", "b3b8") == 9
+    // A knight takes a pawn on f7 and the king takes back.
+    assert offered("r1bqkb1r/ppp2ppp/2n5/3np1N1/2B5/8/PPPP1PPP/RNBQK2R w KQkq - 0 6", "g5f7") == 2
+    // An even trade, a protected man and a quiet move give up nothing.
+    assert offered("r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4", "b5c6") <= 0
+    assert offered("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2", "g1f3") == 0
+    // The king can't take a man that is protected.
+    assert offered("6k1/5ppp/8/8/2B5/5Q2/8/6K1 w - - 0 1", "f3f7") == -1
+}
+
+test "the radar sees every position as the same number of things" {
+    for fen in ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "r3r1k1/pp3pbp/1qp3p1/2B5/2BP2b1/Q1n2N2/P4PPP/3R1K1R b - - 3 17", "8/8/4k3/8/8/4K3/8/8 w - - 0 1"] {
+        assert see(arena.chess.Pos.from_fen(fen), 30, 10, 20).len() == SEES
+    }
+}
+
+fn picks(best: f64, ply: u64, choices: Vec<Choice>) -> str { choices[weigh(Taste {}, best, ply, choices)].uci.clone() }
+
+test "it pays for hope what it can afford, and no more" {
+    let safe = Choice { uci: "a", chance: 0.60 }
+    assert picks(0.60, 20, [safe.clone(), Choice { uci: "b", chance: 0.55, hope: 0.3 }]) == "b"
+    // A small hope isn't worth the price, and a great one isn't worth a blunder.
+    assert picks(0.60, 20, [safe.clone(), Choice { uci: "b", chance: 0.55, hope: 0.05 }]) == "a"
+    assert picks(0.60, 20, [safe, Choice { uci: "b", chance: 0.44, hope: 1.0 }]) == "a"
+    // When it is losing, it plays the best move.
+    assert picks(0.30, 20, [Choice { uci: "a", chance: 0.30 }, Choice { uci: "b", chance: 0.28, hope: 1.0 }]) == "a"
+}
+
+test "far ahead it takes its time, until the game gets long" {
+    let quick = Choice { uci: "a", chance: 0.99 }
+    let slow = Choice { uci: "b", chance: 0.76, later: 0.08 }
+    assert picks(0.99, 40, [quick.clone(), slow.clone()]) == "b"
+    assert picks(0.99, 130, [quick, slow]) == "a"
+}
+
+test "a quick mate is better than a slow one, and any mate better than a big lead" {
+    assert mating(1) > mating(9) && mating(9) > chance_of(32000)
+    assert mating(-9) > mating(-1) && mating(-9) < chance_of(-32000)
+    // With nothing in sight, it doesn't play with its food.
+    let slow = Choice { uci: "a", chance: mating(12), later: 0.004 }
+    assert picks(mating(3), 60, [slow, Choice { uci: "b", chance: mating(3) }]) == "b"
+}
+
+test "a score and a chance are two sides of the same thing" {
+    let even = chance_of(0)
+    assert even > 0.4999 && even < 0.5001
+    for score in [-700i64, -100, 100, 350, 900] {
+        let back = score_of(chance_of(score))
+        assert back >= score - 1 && back <= score + 1
+    }
+}
+
+test "reads what the referee says about a line" {
+    let json = "{\"positions\":[{\"evals\":[{\"cp\":54,\"pv\":[\"e2e4\"]},{\"cp\":40}],\"bestMove\":{\"moveLan\":\"e2e4\",\"classification\":\"best\"},\"color\":\"white\"},{\"classificationName\":\"brilliant\",\"evals\":[{\"cp\":-31}],\"bestMove\":{\"moveLan\":\"c7c5\",\"classification\":\"brilliant\"}}]}"
+    let v = read_verdicts(json)
+    assert v.len() == 2
+    assert v[0].class == "" && v[0].score == 54 && v[0].second == .Some(40) && v[0].next == "e2e4" && v[0].next_class == "best"
+    assert v[1].class == "brilliant" && v[1].score == -31 && v[1].second is .None && v[1].next_class == "brilliant"
+    assert read_verdicts("nonsense").is_empty()
+}
+
+priv fn said(line: Vec<Verdict>, base: str, moves: str) -> str { if on_last(line, base, moves) is .Some(v) { v.class.clone() } else { "" } }
+
+test "only the referee's first choice, or one as good, is a brilliant" {
+    let before = Verdict { score: 120, next: "e4d5" }
+    let start = "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
+    assert said([before.clone(), Verdict { class: "brilliant", score: 20 }], start, "e4d5") == "brilliant"
+    assert said([before.clone(), Verdict { class: "brilliant", score: 118 }], start, "c4c5") == "brilliant"
+    assert said([before.clone(), Verdict { class: "brilliant", score: 20 }], start, "c4c5") == "good"
+    // For Black, a higher score is the worse one. Black moves second here, and first from a position of its own.
+    assert said([Verdict {}, Verdict { score: 20 }, Verdict { class: "brilliant", score: 120 }], start, "c4c5 a7a6") == "good"
+    assert said([Verdict { score: 20 }, Verdict { class: "brilliant", score: -80 }], start.replace(" w ", " b "), "a7a6") == "brilliant"
+    assert on_last([], start, "") is .None
+}

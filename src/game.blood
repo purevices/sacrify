@@ -1,0 +1,184 @@
+/// One game: its moves, clocks and result. Times are in milliseconds, and callers pass the current time in.
+namespace arena
+
+/// `Solo` is one person moving both sides, with the engine helping.
+@derive(Copy, Eq, Show) pub enum Mode { Friend, Bot, Solo }
+
+@derive(Copy, Eq) pub struct Clocks { white: u64 = 0, black: u64 = 0 }
+
+pub fn Clocks.of(c: Clocks, black: bool) -> u64 { if black { c.black } else { c.white } }
+
+pub struct Result {
+    /// `.None` is a draw.
+    black_won: Option<bool>
+    why: str
+}
+
+pub struct Game {
+    mode: Mode
+    /// The time each side starts with, or 0 for a game without clocks.
+    base: u64 = 0
+    /// What a side gets back after each move.
+    bonus: u64 = 0
+    /// The position before the first move, then after each one.
+    line: Vec<arena.chess.Pos>
+    moves: Vec<arena.chess.Move> = []
+    sans: Vec<str> = []
+    /// The brilliant moves, by their number from 1. Only the hunter knows them.
+    brilliant: Vec<u64> = []
+    /// The clocks before each move, so that a takeback gives the time back too.
+    before: Vec<Clocks> = []
+    left: Clocks
+    /// When the side to move started to think. `.None` while the clocks stand still.
+    since: Option<u64> = .None
+    result: Option<Result> = .None
+}
+
+pub fn Game.new(mode: Mode, base: u64, bonus: u64) -> Game {
+    let base = if mode == .Solo { 0 } else { base }
+    Game { mode, base, bonus, line: [arena.chess.Pos.start()], left: Clocks { white: base, black: base } }
+}
+
+pub fn Game.now(g: Game) -> arena.chess.Pos { g.line[g.line.len() - 1] }
+pub fn Game.black_to_move(g: Game) -> bool { g.now().black }
+
+fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+pub fn Game.time_left(g: Game, black: bool, now: u64) -> u64 {
+    let left = g.left.of(black)
+    if g.since is .Some(t) { if g.black_to_move() == black { return less(left, less(now, t)) } }
+    left
+}
+
+fn Game.set_left(mut g: Game, black: bool, ms: u64) { if black { g.left.black = ms } else { g.left.white = ms } }
+
+fn Game.finish(mut g: Game, black_won: Option<bool>, why: str, now: u64) {
+    g.pause(now)
+    g.result = .Some(Result { black_won, why: why.clone() })
+}
+
+pub fn Game.pause(mut g: Game, now: u64) {
+    if g.since is .None { return }
+    let side = g.black_to_move()
+    let left = g.time_left(side, now)
+    g.set_left(side, left)
+    g.since = .None
+}
+
+pub fn Game.resume(mut g: Game, now: u64) {
+    if g.result is .None && g.base > 0 && !g.moves.is_empty() { g.since = .Some(now) }
+}
+
+/// Ends the game when the side to move is out of time. Says whether it did.
+pub fn Game.check_flag(mut g: Game, now: u64) -> bool {
+    let side = g.black_to_move()
+    if !(g.result is .None) || g.since is .None || g.time_left(side, now) > 0 { return false }
+    if g.now().can_win(!side) { g.finish(.Some(!side), "on time", now) } else { g.finish(.None, "out of time, but too few pieces left to win", now) }
+    true
+}
+
+/// Plays a move from the position after `ply` moves. In a solo game that can be an earlier one, and the moves
+/// after it are dropped. Says whether the move was made.
+pub fn Game.play(mut g: Game, ply: u64, m: arena.chess.Move, now: u64) -> bool {
+    if ply > g.moves.len() { return false }
+    if g.mode == .Solo {
+        if ply < g.moves.len() {
+            if g.moves[ply] == m { return true }
+            g.cut(ply)
+        }
+    } else if ply != g.moves.len() || g.check_flag(now) || !(g.result is .None) { return false }
+    let p = g.now()
+    if !p.legal().contains(m) { return false }
+    let clocks = Clocks { white: g.time_left(false, now), black: g.time_left(true, now) }
+    g.before.push(clocks)
+    g.left = clocks
+    // White's first move is free, and starts the clocks.
+    if g.base > 0 && !g.moves.is_empty() { g.set_left(p.black, clocks.of(p.black) + g.bonus) }
+    g.sans.push(p.san(m))
+    g.moves.push(m)
+    g.line.push(p.play(m))
+    g.since = if g.base > 0 { .Some(now) } else { .None }
+    g.check_board(now)
+    true
+}
+
+fn Game.cut(mut g: Game, ply: u64) {
+    g.moves.truncate(ply)
+    g.sans.truncate(ply)
+    g.brilliant.retain { n => n <= ply }
+    g.before.truncate(ply)
+    g.line.truncate(ply + 1)
+    g.result = .None
+}
+
+fn Game.check_board(mut g: Game, now: u64) {
+    let p = g.now()
+    if p.legal().is_empty() {
+        if p.in_check() { g.finish(.Some(!p.black), "by checkmate", now) } else { g.finish(.None, "by stalemate", now) }
+        return
+    }
+    if p.dead() { g.finish(.None, "too few pieces left to checkmate", now); return }
+    let seen: u64 = 0
+    for q in g.line { if q.same(p) { seen += 1 } }
+    if seen >= 3 { g.finish(.None, "by threefold repetition", now) } else if p.quiet >= 100 { g.finish(.None, "by the fifty-move rule", now) }
+}
+
+/// Marks the move that led to `ply` as a brilliant. Says whether that is new.
+pub fn Game.shine(mut g: Game, ply: u64) -> bool {
+    if ply == 0 || ply > g.moves.len() || g.brilliant.contains(ply) { return false }
+    g.brilliant.push(ply)
+    true
+}
+
+/// How many brilliant moves one side has made.
+pub fn Game.brilliants(g: Game, black: bool) -> u64 {
+    let n: u64 = 0
+    for ply in g.brilliant { if (ply % 2 == 0) == black { n += 1 } }
+    n
+}
+
+pub fn Game.takeback(mut g: Game, now: u64) -> bool {
+    if g.moves.is_empty() || (g.mode != .Solo && !(g.result is .None)) { return false }
+    let ply = g.moves.len() - 1
+    g.left = g.before[ply]
+    g.cut(ply)
+    g.since = if g.base > 0 && ply > 0 { .Some(now) } else { .None }
+    true
+}
+
+/// One side gives up.
+pub fn Game.resign(mut g: Game, black: bool, now: u64) { if g.result is .None { g.finish(.Some(!black), "by resignation", now) } }
+pub fn Game.agree_draw(mut g: Game, now: u64) { if g.result is .None { g.finish(.None, "by agreement", now) } }
+
+/// The first `ply` moves as an engine reads them. Repetitions count for it too, so it needs all of them.
+pub fn Game.engine_line(g: Game, ply: u64) -> str {
+    let s = "position startpos"
+    if ply > 0 { s.push(" moves") }
+    for i in 0..ply { s.push(" "); s.push(g.moves[i].uci()) }
+    s
+}
+
+pub fn Game.pgn(g: Game, white: str, black: str) -> str {
+    let score = if g.result is .Some(r) { match r.black_won { .Some(true) => "0-1", .Some(false) => "1-0", .None => "1/2-1/2" } } else { "*" }
+    let s = "[White \"${white.replace("\"", "'")}\"]\n[Black \"${black.replace("\"", "'")}\"]\n[Result \"$score\"]\n\n"
+    for i in 0..g.sans.len() {
+        if i % 2 == 0 { s.push("${i / 2 + 1}. ") }
+        s.push(g.sans[i])
+        // This is how a PGN writes `!!`.
+        s.push(if g.brilliant.contains(i + 1) { " $$3 " } else { " " })
+    }
+    s.push(score)
+    s
+}
+
+/// `9:05`, `1:02:09`, or `0:09.4` when time is short.
+pub fn clock_text(ms: u64) -> str {
+    if ms > 0 && ms < 20_000 {
+        let t = (ms + 99) / 100
+        return "0:${two(t / 10)}.${t % 10}"
+    }
+    let s = (ms + 999) / 1000
+    if s >= 3600 { "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}" } else { "${s / 60}:${two(s % 60)}" }
+}
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

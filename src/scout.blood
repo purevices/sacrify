@@ -1,0 +1,64 @@
+/// What the scouts look for. A scout is Stockfish taking a very quick look at a position, a few milliseconds long.
+/// It can't tell a brilliant from an ordinary sacrifice, but it can tell where there is none, and that saves the
+/// referees nearly all of their work.
+namespace arena.hunter
+
+/// A move as a scout sees it, and how likely its side is to win after it.
+pub struct Seen { uci: str, chance: f64 }
+
+/// The best moves in what a scout said, the best one first.
+fn read_seen(said: Vec<str>) -> Vec<Seen> {
+    let out: Vec<Seen> = []
+    for line in said {
+        if arena.read_info(line, false) is .Some((at, l)) {
+            while out.len() <= at { out.push(Seen { uci: "", chance: 0.0 }) }
+            out[at] = Seen { uci: l.moves[0].clone(), chance: chance_in(l, 1) }
+        }
+    }
+    move out
+}
+
+/// How much each clue counts, in the order of `clues`. Fitted to 42,000 positions that a referee had judged, 1,059 of
+/// them with a brilliant. On games it hadn't seen, about 6 in 10 were brilliants where it said 60%.
+const GLOW: [f64; 29] = [
+    -2.250, 0.600, -0.010, -0.338, -0.418, -0.358, 0.194, 0.529, 0.441, 0.025,
+    0.017, -0.726, -1.016, 0.003, 0.375, 0.116, 0.095, -0.064, -0.469, -0.929,
+    -0.329, 0.457, -1.118, -1.179, -0.444, 0.125, -0.391, 0.992, 0.528
+]
+
+/// How likely a brilliant is where the scouts see no sound offer: about one in 700.
+const DARK: f64 = 0.0015
+
+fn is(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+
+/// What speaks for and against a sacrifice being a brilliant. `rank` is its place among the best moves, and `other` is
+/// the chance to win with the best other move.
+fn clues(p: arena.chess.Pos, m: arena.chess.Move, rank: u64, chance: f64, other: f64) -> [f64; 29] {
+    let g = gift(p, m)
+    let given = std.num.max(g.own, g.other)
+    let second = score_of(other)
+    let ahead = lead(p)
+    let kind = arena.chess.kind(p.at(m.from))
+    [
+        1.0, is(g.own >= 2), is(g.own >= 3), is(g.own >= 5), is(g.other >= 2), is(g.other >= 5), is(g.old >= 2), is(g.other >= 2 && g.old >= g.other)
+        is(g.took >= 1), is(g.took >= 3), is(g.took >= 5), is(g.back >= 2), is(g.back >= given - 1), is(g.check), chance
+        is(second >= 0), is(second >= 100), is(second >= 350), is(second >= 500), is(second >= 700), chance - other, is(chance - other > 0.1)
+        is(ahead >= 3), is(ahead >= 6), is(men_left(p) <= 20), is(kind == arena.chess.QUEEN), is(kind == arena.chess.PAWN), is(rank == 0), is(chance > 0.999)
+    ]
+}
+
+/// How likely there is a brilliant in a position, from what a scout saw.
+fn glow(p: arena.chess.Pos, seen: Vec<Seen>) -> f64 {
+    for k in 0..seen.len() {
+        let c = seen[k].clone()
+        if seen[0].chance - c.chance > SLIP || c.chance < chance_of(-20) { continue }
+        let .Some(m) = p.read(c.uci) else { continue }
+        if offer(p, m) < 1 || loose(p.play(m)) < 2 { continue }
+        let other = if seen.len() == 1 { 0.03 } else if k == 0 { seen[1].chance } else { seen[0].chance }
+        let sum: f64 = 0.0
+        let all = clues(p, m, k, c.chance, other)
+        for i in 0..GLOW.len() { sum += GLOW[i] * all[i] }
+        return 1.0 / (1.0 + std.f64.exp(0.0 - sum))
+    }
+    DARK
+}

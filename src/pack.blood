@@ -1,0 +1,417 @@
+/// The engines that hunt together, and how they share the work.
+namespace arena.hunter
+
+/// How strong the hunter is. The referee is strictest with strong players.
+const ELO: u64 = 3400
+/// How many moves before the current one the referee gets to see.
+const MEMORY: u64 = 3
+/// How many of its own moves it thinks through.
+const MOST_CHOICES: u64 = 24
+/// How many moves the scouts report and how deep they look: at positions of next turn, at those of the turn after, and
+/// when the question is what to play next turn.
+const NEAR_LOOK: (u64, u64) = (3, 8)
+const FAR_LOOK: (u64, u64) = (2, 7)
+const WIDE_LOOK: (u64, u64) = (10, 7)
+
+/// How many of each kind of helper there are. On a computer with 12 threads, this team gets the most done.
+@derive(Copy) pub struct Team { referees: u64 = 3, maias: u64 = 4, scouts: u64 = 5 }
+
+pub linear struct Pack {
+    komodo: arena.Engine
+    /// They guess what a person would reply.
+    maias: Vec<Helper>
+    /// They look at many positions very quickly.
+    scouts: Vec<Helper>
+    referees: Vec<Referee>
+    radar: Net
+    /// The `bots` folder, to start a helper again if one ever leaves.
+    home: str
+    /// Counts the times it was asked something. A helper may still be busy with what was asked before.
+    turn: u64 = 0
+}
+
+/// Job numbers start over at a multiple of this each turn.
+const ROOM: u64 = 1_000_000
+
+/// What the hunter decided to play, and why.
+pub struct Decision {
+    uci: str = ""
+    brilliant: bool = false
+    /// Its winning chance after the move, and how likely it is to have a brilliant next time, and later on.
+    chance: f64 = 0.5
+    hope: f64 = 0.0
+    later: f64 = 0.0
+    /// What the best move would have been worth.
+    best: f64 = 0.5
+    /// What the referee calls the move before, which the other side made, and its own one before that.
+    theirs: str = ""
+    mine: str = ""
+    /// How many positions it looked at, in how many of them it also tried its own next moves, and how long it took.
+    looked: u64 = 0
+    tried: u64 = 0
+    ms: u64 = 0
+}
+
+/// Questions for the referees about lines from the same base, and the answers so far.
+struct Desk {
+    base: str
+    jobs: Vec<Job> = []
+    answers: Vec<Option<Verdict>> = []
+    taken: Vec<bool> = []
+    /// The group each referee last worked on.
+    group: Vec<u64> = []
+    /// What the first question says about the move before the last.
+    before: str = ""
+}
+
+/// One question: the moves to play from the base. Questions of one group share their first moves.
+struct Job { group: u64, moves: str, depth: u64 }
+
+fn Desk.put(mut d: Desk, group: u64, moves: str, depth: u64) -> u64 {
+    d.jobs.push(Job { group, moves: moves.trim().clone(), depth })
+    d.answers.push(.None)
+    d.taken.push(false)
+    d.jobs.len() - 1
+}
+
+fn script(home: str, name: str) -> Vec<str> { ["$home\\node.exe", "--permission", "--allow-fs-read=$home", "$home\\$name"] }
+
+const SCOUT_SETUP: str = "setoption name Threads value 1\nsetoption name Hash value 16\n"
+
+/// Stockfish lies beside the `bots` folder.
+fn scout_command(home: str) -> Vec<str> { ["$home\\..\\stockfish.exe"] }
+
+pub fn Pack.open(home: str, team: Team) -> Pack needs { std.sys.Process } fails { std.sys.IoError } {
+    let komodo = arena.Engine.open(script(home, "komodo.js"), "")?
+    errdefer { arena.Engine.drop(move komodo) }
+    let maias: Vec<Helper> = Vec.new_linear<Helper>()
+    errdefer { Vec.drain_with(move maias) { move h => Helper.drop(move h) } }
+    for _ in 0..team.maias { maias.push_linear(Helper.open(script(home, "maia.js"), "")?) }
+    let scouts: Vec<Helper> = Vec.new_linear<Helper>()
+    errdefer { Vec.drain_with(move scouts) { move h => Helper.drop(move h) } }
+    for _ in 0..team.scouts { scouts.push_linear(Helper.open(scout_command(home), SCOUT_SETUP)?) }
+    let referees: Vec<Referee> = Vec.new_linear<Referee>()
+    errdefer { Vec.drain_with(move referees) { move r => Referee.drop(move r) } }
+    for _ in 0..team.referees { referees.push_linear(Referee.open(script(home, "torch.js"))?) }
+    Pack { komodo: move komodo, maias: move maias, scouts: move scouts, referees: move referees, radar: Net.read(LEARNED), home: home.clone() }
+}
+
+pub fn Pack.drop(move p: Pack) needs { std.sys.Process } {
+    let Pack { komodo, maias, scouts, referees, .. } = move p
+    arena.Engine.drop(move komodo)
+    Vec.drain_with(move maias) { move h => Helper.drop(move h) }
+    Vec.drain_with(move scouts) { move h => Helper.drop(move h) }
+    Vec.drain_with(move referees) { move r => Referee.drop(move r) }
+}
+
+/// Starts everyone again who has left.
+fn Pack.mend(mut p: Pack) needs { std.sys.Process } {
+    // That somebody has left only shows when we listen to them.
+    p.komodo.listen()
+    for k in 0..p.maias.len() { let _ = p.maias[k].listen() }
+    for k in 0..p.scouts.len() { let _ = p.scouts[k].listen() }
+    if p.komodo.gone {
+        let again: Option<arena.Engine> = try arena.Engine.open(script(p.home, "komodo.js"), "")
+        if move again is .Some(e) {
+            std.mem.swap(mut p.komodo, mut e)
+            arena.Engine.drop(move e)
+        }
+    }
+    for k in 0..p.maias.len() {
+        if !p.maias[k].gone { continue }
+        let again: Option<Helper> = try Helper.open(script(p.home, "maia.js"), "")
+        let .Some(h) = move again else { continue }
+        std.mem.swap(mut p.maias[k], mut h)
+        Helper.drop(move h)
+    }
+    for k in 0..p.scouts.len() {
+        if !p.scouts[k].gone { continue }
+        let again: Option<Helper> = try Helper.open(scout_command(p.home), SCOUT_SETUP)
+        let .Some(h) = move again else { continue }
+        std.mem.swap(mut p.scouts[k], mut h)
+        Helper.drop(move h)
+    }
+}
+
+fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Takes in answers and hands out questions, without waiting. Says whether any referee is still working.
+fn Pack.serve(mut p: Pack, mut d: Desk, open: bool) -> bool needs { std.sys.Process } {
+    let busy = false
+    while d.group.len() < p.referees.len() { d.group.push(std.u64.MAX) }
+    for k in 0..p.referees.len() {
+        if p.referees[k].listen() is .Some((job, all)) {
+            if job < d.answers.len() {
+                if job == 0 && all.len() > 2 {
+                    let words = d.jobs[0].moves.split(" ")
+                    if on_last(all[..all.len() - 1].to_vec(), d.base, std.text.join(words[..words.len() - 1].to_vec(), " ")) is .Some(v) { d.before = v.class.clone() }
+                }
+                d.answers[job] = on_last(all, d.base, d.jobs[job].moves)
+            }
+        }
+        if p.referees[k].gone {
+            // Somebody else has to answer its question.
+            if p.referees[k].job is .Some(job) { if job < d.taken.len() { d.taken[job] = false } }
+            let again: Option<Referee> = try Referee.open(script(p.home, "torch.js"))
+            let .Some(r) = move again else { continue }
+            std.mem.swap(mut p.referees[k], mut r)
+            Referee.drop(move r)
+        }
+        if p.referees[k].job.is_some() { busy = true; continue }
+        if !open { continue }
+        // A referee stays with one group, because it already knows the first moves then.
+        let next: Option<u64> = .None
+        for i in 0..d.jobs.len() {
+            if d.taken[i] { continue }
+            if next.is_none() || d.jobs[i].group == d.group[k] { next = .Some(i) }
+            if d.jobs[i].group == d.group[k] { break }
+        }
+        let .Some(i) = next else { continue }
+        d.taken[i] = true
+        d.group[k] = d.jobs[i].group
+        p.referees[k].ask(i, d.base, d.jobs[i].moves, ELO, d.jobs[i].depth)
+        busy = true
+    }
+    busy
+}
+
+/// Lets the referees work until everything is answered or the time is up. The last questions are always finished.
+fn Pack.finish(mut p: Pack, mut d: Desk, until: u64, halt: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Process } {
+    while p.serve(mut d, on(until, halt)) { std.sys.Clock.sleep(std.time.millis(1)) }
+}
+
+/// Waits until all of them have started and answered something small, so that the first move gets its full time.
+pub fn Pack.warm(mut p: Pack, halt: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Process } {
+    let start = arena.chess.Pos.start().fen()
+    let until = now() + 15_000
+    let desk = Desk { base: start.clone() }
+    for i in 0..p.referees.len() { let _ = desk.put(i, "e2e4", 6) }
+    p.komodo.look_at("position startpos", false, arena.komodo_options(0, 0, 1), 1)
+    p.finish(mut desk, until, halt)
+    while p.komodo.best.is_empty() && !p.komodo.gone && on(until, halt) { p.komodo.listen(); std.sys.Clock.sleep(std.time.millis(1)) }
+    // The scouts and Maias have answered once they know the replies to 1. e4.
+    let here = arena.chess.Pos.start()
+    let desk = Desk { base: start.clone() }
+    let plan = Plan.new(here, 0, Taste {})
+    for m in here.legal() { plan.consider(0, m.uci(), 0.5) }
+    p.think(mut plan, plan.ideas.len(), mut desk, "", 1500, now() + 1500, halt)
+    let _ = p.replies(here, 1500, until)
+}
+
+/// Whether there is still time, and nobody has asked for something else.
+fn on(until: u64, halt: std.sync.Atomic<bool>) -> bool needs { std.sys.Clock } { now() < until && !halt.load(.Acquire) }
+
+fn maia_question(p: arena.chess.Pos, human: u64) -> str { "setoption name UCI_Elo value $human\nposition fen ${p.fen()}\ngo\n" }
+
+/// Asks Maia what a player of that rating would do in a position: each move and how likely it is, the likeliest first.
+pub fn Pack.replies(mut p: Pack, at: arena.chess.Pos, human: u64, until: u64) -> Vec<(str, f64)> needs { std.sys.Clock } {
+    p.turn += 1
+    let out: Vec<(str, f64)> = []
+    p.maias[0].ask(p.turn * ROOM, maia_question(at, human))
+    while out.is_empty() && !p.maias[0].gone && now() < until {
+        for (job, said) in p.maias[0].listen() { if job == p.turn * ROOM { out = read_replies(said) } }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    out
+}
+
+/// The replies Maia expects, which it gives as `move:chance` words, the likeliest first.
+fn read_replies(said: Vec<str>) -> Vec<(str, f64)> {
+    let out: Vec<(str, f64)> = []
+    for line in said {
+        for word in line.split(" ") {
+            let parts = word.split(":")
+            if parts.len() != 2 { continue }
+            out.push((parts[0].clone(), std.num.parse_f64(parts[1]) ?? 0.0))
+        }
+    }
+    out
+}
+
+/// How many questions no referee has taken yet.
+fn Desk.waiting(d: Desk) -> u64 {
+    let n: u64 = 0
+    for t in d.taken { if !t { n += 1 } }
+    n
+}
+
+/// Thinks a plan through until the time is up or there is nothing left to do. The first `moves` ideas are the moves
+/// it can play now, and `recent` are the last moves of the game, which the referees need to see.
+fn Pack.think(mut p: Pack, mut plan: Plan, moves: u64, mut desk: Desk, recent: str, human: u64, until: u64, halt: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Process } {
+    p.turn += 1
+    let base = p.turn * ROOM
+    // Questions for the referees, and the spots they are about.
+    let checks: Vec<(u64, u64)> = []
+    let checked: Vec<bool> = []
+    while on(until, halt) {
+        let busy = false
+        for k in 0..p.maias.len() {
+            for (job, said) in p.maias[k].listen() { if job >= base { plan.hear(job - base, read_replies(said)) } }
+            while p.maias[k].jobs.len() < 2 && plan.asked < plan.asking.len() && !p.maias[k].gone {
+                let i = plan.asking[plan.asked]
+                plan.asked += 1
+                p.maias[k].ask(base + i, maia_question(plan.ideas[i].after, human))
+            }
+            if !p.maias[k].jobs.is_empty() && !p.maias[k].gone { busy = true }
+        }
+        for k in 0..p.scouts.len() {
+            for (job, said) in p.scouts[k].listen() {
+                if job < base { continue }
+                let s = (job - base) / 2
+                let seen = read_seen(said)
+                if (job - base) % 2 == 1 { plan.widen(s, seen, p.radar); continue }
+                plan.report(s, seen, p.radar)
+                while checked.len() < plan.spots.len() { checked.push(false) }
+                // Only what can be reached next turn is worth a referee's time.
+                if plan.near(s) && plan.spots[s].shine > 0.01 { checked[s] = true; checks.push((desk.put(plan.spots[s].idea + 1, "$recent ${plan.spots[s].line}", DEPTH - 2), s)) }
+            }
+            while p.scouts[k].jobs.len() < 3 && plan.scouted < plan.scouting.len() && !p.scouts[k].gone {
+                let (s, wide) = plan.scouting[plan.scouted]
+                plan.scouted += 1
+                let (lines, depth) = if wide { WIDE_LOOK } else if plan.near(s) { NEAR_LOOK } else { FAR_LOOK }
+                p.scouts[k].ask(base + s * 2 + if wide { 1 } else { 0 }, "setoption name MultiPV value $lines\nposition fen ${plan.spots[s].at.fen()}\ngo depth $depth\n")
+            }
+            if !p.scouts[k].jobs.is_empty() && !p.scouts[k].gone { busy = true }
+        }
+        // A referee with nothing to do looks for what the scouts have missed.
+        if desk.waiting() == 0 {
+            while checked.len() < plan.spots.len() { checked.push(false) }
+            if plan.doubt(checked) is .Some(s) { checked[s] = true; checks.push((desk.put(plan.spots[s].idea + 1, "$recent ${plan.spots[s].line}", DEPTH - 2), s)) }
+        }
+        if p.serve(mut desk, true) { busy = true }
+        let open: Vec<(u64, u64)> = []
+        for (question, s) in checks { if desk.answers[question] is .Some(v) { plan.settle(s, v.next_class == "brilliant") } else { open.push((question, s)) } }
+        checks = open
+        // When the Maias run out of work, one more spot is thought through.
+        if plan.asked == plan.asking.len() && plan.scouting.len() - plan.scouted < p.scouts.len() {
+            if plan.next(moves) is .Some(s) { plan.spots[s].wide = true; plan.scouting.push((s, true)); busy = true }
+        }
+        if !busy { break }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    // The referees are about to finish their last questions.
+    p.finish(mut desk, until, halt)
+    for (question, s) in checks { if desk.answers[question] is .Some(v) { plan.settle(s, v.next_class == "brilliant") } }
+}
+
+fn been(line: Vec<arena.chess.Pos>, p: arena.chess.Pos) -> bool {
+    for q in line { if q.same(p) { return true } }
+    false
+}
+
+/// The chance to win that a line of Komodo's gives. `side` is 1 for White and -1 for Black.
+fn chance_in(l: arena.Line, side: i64) -> f64 { if l.mate { mating(l.score * side) } else { chance_of(l.score * side) } }
+
+/// Chooses a move in the last of `line`, which are the positions of the game so far, reached by `moves`.
+/// It answers at once when `halt` is set.
+pub fn Pack.decide(mut p: Pack, line: Vec<arena.chess.Pos>, moves: Vec<str>, human: u64, taste: Taste, think_ms: u64, halt: std.sync.Atomic<bool>) -> Decision needs { std.sys.Clock, std.sys.Process } {
+    let start = now()
+    let end = start + think_ms
+    p.mend()
+    let here = line[line.len() - 1]
+    let legal = here.legal()
+    if legal.is_empty() { return Decision {} }
+    let back = std.num.min(MEMORY, moves.len())
+    let desk = Desk { base: line[line.len() - 1 - back].fen() }
+    let recent = std.text.join(moves[moves.len() - back..].to_vec(), " ")
+    let side: i64 = if here.black { -1 } else { 1 }
+
+    // Komodo looks at every move while the referee says what it would call the best one.
+    let ply = line.len() - 1
+    let wide = std.num.min(legal.len(), 40)
+    let played = std.text.join(moves, " ")
+    let position = "position startpos${if moves.is_empty() { "" } else { " moves $played" }}"
+    p.komodo.look_at(position, here.black, arena.komodo_options(0, 0, wide), think_ms / 8)
+    let first = desk.put(0, recent, DEPTH + 2)
+    while p.komodo.best.is_empty() && !p.komodo.gone && on(end, halt) {
+        p.komodo.listen()
+        p.serve(mut desk, true)
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    p.finish(mut desk, end, halt)
+    let theirs = if desk.answers[first] is .Some(v) { if moves.is_empty() { "" } else { v.class.clone() } } else { "" }
+    let mine = desk.before.clone()
+    let choices: Vec<Choice> = []
+    for l in p.komodo.lines {
+        if l.moves.is_empty() { continue }
+        choices.push(Choice { uci: l.moves[0].clone(), chance: chance_in(l, side) })
+    }
+    if choices.is_empty() {
+        // Without Komodo, the referee's best move has to do.
+        let next = if desk.answers[first] is .Some(v) { v.next.clone() } else { "" }
+        return Decision { uci: if here.read(next).is_some() { next.clone() } else { legal[0].uci() }, theirs, mine }
+    }
+    let best: f64 = choices[0].chance
+    for c in choices { if c.chance > best { best = c.chance } }
+    if legal.len() == 1 { return Decision { uci: legal[0].uci(), chance: best, best, theirs, mine } }
+
+    // Is there a brilliant right now? Only sound offers of a piece can be one.
+    let offers: Vec<Choice> = []
+    let asked: Vec<u64> = []
+    let hint = ""
+    if desk.answers[first] is .Some(v) { if v.next_class == "brilliant" { hint = v.next.clone() } }
+    for c in choices {
+        if best - c.chance > 0.03 && c.uci != hint { continue }
+        let .Some(m) = here.read(c.uci) else { continue }
+        // Deeper than usual, because this one is played.
+        if c.uci == hint || offer(here, m) > 1 { offers.push(c.clone()); asked.push(desk.put(0, "$recent ${c.uci}", DEPTH + 3)) }
+    }
+    if !offers.is_empty() {
+        p.finish(mut desk, end, halt)
+        let pick: Option<Choice> = .None
+        for i in 0..offers.len() {
+            if desk.answers[asked[i]] is .Some(v) {
+                if v.class != "brilliant" { continue }
+                let better = if pick is .Some(o) { offers[i].chance > o.chance } else { true }
+                if better { pick = .Some(offers[i].clone()) }
+            }
+        }
+        if pick is .Some(o) { return Decision { uci: o.uci.clone(), brilliant: true, chance: o.chance, hope: 1.0, best, theirs, mine } }
+    }
+
+    // There is none, so it looks for the move after which one is likely. A glance with the radar says which moves to try.
+    let paths: Vec<Choice> = []
+    for c in choices {
+        let .Some(m) = here.read(c.uci) else { continue }
+        if !thinkable(taste, best, c.chance, ply) { continue }
+        let after = here.play(m)
+        // When it is ahead, it doesn't walk into a draw by going back to where the game has been.
+        if best > 0.55 && been(line, after) { continue }
+        // Nothing follows a move that ends the game.
+        let later = if after.legal().is_empty() { 0.0 } else { expect(taste, p.radar.glance(after, score_of(c.chance), ply + 2) ?? 0.05) }
+        paths.push(Choice { later, ..c.clone() })
+    }
+    if paths.is_empty() { for c in choices { if c.chance == best && paths.is_empty() { paths.push(c.clone()) } } }
+    paths.sort_by { a, b => if trade(taste, a, ply) > trade(taste, b, ply) { std.Ordering.Less } else if trade(taste, a, ply) < trade(taste, b, ply) { std.Ordering.Greater } else { std.Ordering.Equal } }
+    // The best move is always among them.
+    if paths.len() > MOST_CHOICES {
+        for i in MOST_CHOICES..paths.len() { if paths[i].chance == best { let c = paths[i].clone(); paths[MOST_CHOICES - 1] = c; break } }
+        paths.truncate(MOST_CHOICES)
+    }
+    for i in 0..paths.len() { paths[i].later = 0.0 }
+    // Meanwhile Komodo takes a longer look at these moves, so that none of them is a blunder.
+    let names: Vec<str> = []
+    for c in paths { names.push(c.uci.clone()) }
+    p.komodo.look_among(position, here.black, arena.komodo_options(0, 0, paths.len()), think_ms * 3 / 8, std.text.join(names, " "))
+    let plan = Plan.new(here, ply, taste)
+    for c in paths { plan.consider(0, c.uci, c.chance) }
+    p.think(mut plan, paths.len(), mut desk, recent, human, end, halt)
+    while p.komodo.best.is_empty() && !p.komodo.gone && on(end, halt) { p.komodo.listen(); std.sys.Clock.sleep(std.time.millis(1)) }
+    p.komodo.listen()
+    for l in p.komodo.lines {
+        if l.moves.is_empty() { continue }
+        for i in 0..paths.len() { if paths[i].uci == l.moves[0] { paths[i].chance = chance_in(l, side) } }
+    }
+    best = 0.0
+    for c in paths { if c.chance > best { best = c.chance } }
+
+    let sums = plan.sums(paths.len())
+    for i in 0..paths.len() {
+        plan.ideas[i].chance = paths[i].chance
+        paths[i] = Choice { uci: paths[i].uci.clone(), chance: plan.chance(i), hope: sums[i].0, later: sums[i].1 }
+    }
+    best = 0.0
+    for c in paths { if c.chance > best { best = c.chance } }
+    let i = weigh(taste, best, ply, paths)
+    Decision { uci: paths[i].uci.clone(), chance: paths[i].chance, hope: paths[i].hope, later: paths[i].later, best, theirs, mine, looked: plan.scouted, tried: plan.tried(), ms: now() - start }
+}

@@ -1,0 +1,237 @@
+/// Trains the brilliant hunter. A program for the command line, not a part of the app.
+namespace arena.trainer
+
+/// Turns a file of Lichess games into one line per game: the ratings, the winner and the moves.
+fn games(source: str, out: str, most: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.compress.zstd.Error } {
+    let text = std.compress.zstd.decompress(std.sys.Fs.read(source)?, 400_000_000)?
+    let found = arena.pgn.read(text, most)
+    let s = std.bytes.Bytes.new()
+    for g in found {
+        s.push_str("${g.white} ${g.black} ${g.won}")
+        for m in g.moves { s.push_str(" ${m.uci()}") }
+        s.push_str("\n")
+    }
+    std.sys.Fs.write(out, std.bytes.Bytes.into_vec(move s))?
+    std.sys.Stdio.write_out(std.bytes.of_str("${found.len()} games\n"))?
+}
+
+/// Picks positions out of the games and lists the legal moves that offer material, for the judge to look at.
+/// One line each: the position before the last move, that move, and every offer as `move:pawns`.
+fn spots(source: str, out: str, every: u64, from: u64, most: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.compress.zstd.Error } {
+    let text = std.compress.zstd.decompress(std.sys.Fs.read(source)?, 400_000_000)?
+    let s = std.bytes.Bytes.new()
+    let (seen, kept): (u64, u64) = (0, 0)
+    for g in arena.pgn.read(text, from + most) {
+        seen += 1
+        if seen <= from { continue }
+        let before = arena.chess.Pos.start()
+        for i in 0..g.moves.len() {
+            let p = before.play(g.moves[i])
+            if i >= 8 && (i + seen * 7) % every == 0 {
+                let offers = ""
+                for m in p.legal() {
+                    let give = arena.hunter.offer(p, m)
+                    if give > 0 { offers.push(" ${m.uci()}:$give") }
+                }
+                if !offers.is_empty() { s.push_str("${before.fen()}|${g.moves[i].uci()}|${offers.trim()}\n"); kept += 1 }
+            }
+            before = p
+        }
+    }
+    std.sys.Fs.write(out, std.bytes.Bytes.into_vec(move s))?
+    std.sys.Stdio.write_out(std.bytes.of_str("$kept positions\n"))?
+}
+
+/// Waits for a move from a bot, at most a minute.
+fn answer(mut e: arena.Engine, line: str, black: bool, tune: str, ms: u64) -> str needs { std.sys.Clock } {
+    e.look_at(line, black, tune, ms)
+    let end = std.sys.Clock.now() + 60_000_000_000
+    while e.best.is_empty() && !e.gone && std.sys.Clock.now() < end {
+        e.listen()
+        if e.best.is_empty() { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+    e.best.clone()
+}
+
+/// Lets a bot play Maia, which plays like a person, and writes one line per game: the ratings, the winner, the moves.
+/// The bot has rating 3400 and changes sides every game. `tune` holds its options, with `;` between them.
+fn play_games(home: str, out: str, count: u64, seed: u64, bot: str, human: u64, ms: u64, tune: str, book: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let ours: Vec<str> = if bot == "komodo" { arena.bots()[0].command("${home[..home.len() - 4]}") } else { [bot.clone(), home.clone(), "2", "3", "4"] }
+    let options = if bot == "komodo" { arena.komodo_options(0, 0, 1) } else { tune.replace(";", "\n") }
+    if !options.is_empty() && !options.ends_with("\n") { options.push("\n") }
+    let a = arena.Engine.open(ours, "")?
+    defer { arena.Engine.drop(move a) }
+    let b = arena.Engine.open(arena.bots()[1].command("${home[..home.len() - 4]}"), "")?
+    defer { arena.Engine.drop(move b) }
+    let lines: Vec<u8> = if book.is_empty() { [] } else { std.sys.Fs.read("$home\\$book")? }
+    let luck = std.rand.seeded(seed)
+    let done = ""
+    // What the bot said about each of its moves, to see afterwards where its brilliants came from.
+    let notes = ""
+    for n in 0..count {
+        let bot_black = (n + seed) % 2 == 1
+        let g = arena.Game.new(.Friend, 0, 0)
+        let (hits, turns, zone): (u64, u64, u64) = (0, 0, 0)
+        // Maia really plays the way the hunter expects, so its hopes add up to the brilliants it can count on.
+        let hope: f64 = 0.0
+        while g.result is .None && g.moves.len() < 240 {
+            let p = g.now()
+            let line = g.engine_line(g.moves.len())
+            let uci = ""
+            if p.black == bot_black {
+                if arena.book_move(lines, p, luck.next()) is .Some(m) { if g.moves.len() < 12 { uci = m.uci() } }
+                if uci.is_empty() {
+                    uci = answer(mut a, line, p.black, options, ms)
+                    if a.note.starts_with("brilliant") { hits += 1 }
+                    if a.note.starts_with("hope ") { hope += (std.num.parse_f64(a.note.split(" ")[1]) ?? 0.0) / 100.0 }
+                    turns += 1
+                    notes.push("${n + 1} ${g.moves.len()} $uci ${if a.lines.is_empty() { 0 } else if p.black { 0 - a.lines[0].score } else { a.lines[0].score }} ${a.note}\n")
+                    if !a.lines.is_empty() { let score = if p.black { 0 - a.lines[0].score } else { a.lines[0].score }; if score >= 50 && score <= 400 { zone += 1 } }
+                }
+            } else { uci = answer(mut b, line, p.black, "setoption name UCI_Elo value $human\n", 1) }
+            let .Some(m) = p.read(uci) else { std.sys.Stdio.eprintln("no move from ${if p.black == bot_black { "the bot" } else { "Maia" }}"); break }
+            g.play(g.moves.len(), m, 0)
+        }
+        let won: u64 = if g.result is .Some(r) { if r.black_won is .Some(black) { if black { 2 } else { 1 } } else { 0 } } else { 0 }
+        done.push("${if bot_black { human } else { 3400 }} ${if bot_black { 3400 } else { human }} $won")
+        for m in g.moves { done.push(" ${m.uci()}") }
+        done.push("\n")
+        std.sys.Fs.write_atomic(out, std.bytes.of_str(done))?
+        std.sys.Fs.write_atomic("$out.notes", std.bytes.of_str(notes))?
+        std.sys.Stdio.eprintln("game ${n + 1}: bot ${if bot_black { "black" } else { "white" }}, ${if g.result is .Some(r) { r.why } else { "stopped" }}, winner $won, ${g.moves.len()} moves, brilliant $hits, hoped $hope, between 0.5 and 4 ahead $zone of $turns")
+    }
+}
+
+/// The chance to win that a line gives this side.
+fn worth(l: arena.Line, black: bool) -> f64 {
+    let score = if black { 0 - l.score } else { l.score }
+    if l.mate { if score > 0 { 1.0 } else { 0.0 } } else { arena.hunter.chance_of(score) }
+}
+
+/// Plays quick games between Komodo and Maia to learn from. Komodo often plays a move that is good but not the best,
+/// so that the games also show what happens when it doesn't win at once. Same lines as `match`.
+/// With `steered`, it mostly plays what the radar likes, as the hunter would, so the radar learns from its own choices.
+fn farm(home: str, out: str, seconds: u64, seed: u64, steered: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let app = home[..home.len() - 4].clone()
+    let a = arena.Engine.open(arena.bots()[0].command(app), "")?
+    defer { arena.Engine.drop(move a) }
+    let b = arena.Engine.open(arena.bots()[1].command(app), "")?
+    defer { arena.Engine.drop(move b) }
+    let book = std.sys.Fs.read("$home\\gambit.bin")?
+    let luck = std.rand.seeded(seed)
+    let radar = arena.hunter.Net.read(arena.hunter.LEARNED)
+    let done = ""
+    let count: u64 = 0
+    let end = std.sys.Clock.now() + seconds * 1_000_000_000
+    while std.sys.Clock.now() < end {
+        let bot_black = luck.below(2) == 1
+        let human = 1000 + luck.below(11) * 100
+        let bold = luck.below(3)
+        let g = arena.Game.new(.Friend, 0, 0)
+        while g.result is .None && g.moves.len() < 160 {
+            let p = g.now()
+            let line = g.engine_line(g.moves.len())
+            let uci = ""
+            if p.black == bot_black {
+                if bold != 0 && g.moves.len() < 12 { if arena.book_move(book, p, luck.next()) is .Some(m) { uci = m.uci() } }
+                if uci.is_empty() {
+                    uci = answer(mut a, line, p.black, arena.komodo_options(0, 0, 10), 70)
+                    if luck.below(4) < bold + 1 && !a.lines.is_empty() {
+                        let best = worth(a.lines[0], p.black)
+                        let low = if best > 0.85 { 0.70 } else { std.num.max(best - 0.12, std.num.min(best, 0.45)) }
+                        let fair: Vec<str> = []
+                        for l in a.lines { if !l.moves.is_empty() { if worth(l, p.black) >= low { fair.push(l.moves[0].clone()) } } }
+                        if !fair.is_empty() { uci = fair[luck.below(fair.len())].clone() }
+                        if steered && luck.below(5) > 0 {
+                            let top: f64 = -100.0
+                            for l in a.lines {
+                                if l.moves.is_empty() || worth(l, p.black) < low { continue }
+                                let .Some(m) = p.read(l.moves[0]) else { continue }
+                                let chance = worth(l, p.black)
+                                let seen = radar.glance(p.play(m), arena.hunter.score_of(chance), g.moves.len() + 2) ?? 0.1
+                                let gain = seen * 0.5 - (best - chance) * if best > 0.85 { 0.25 } else { 1.0 }
+                                if gain > top { top = gain; uci = l.moves[0].clone() }
+                            }
+                        }
+                    }
+                }
+            } else { uci = answer(mut b, line, p.black, "setoption name UCI_Elo value $human\n", 1) }
+            let .Some(m) = p.read(uci) else { break }
+            g.play(g.moves.len(), m, 0)
+        }
+        let won: u64 = if g.result is .Some(r) { if r.black_won is .Some(black) { if black { 2 } else { 1 } } else { 0 } } else { 0 }
+        done.push("${if bot_black { human } else { 3400 }} ${if bot_black { 3400 } else { human }} $won")
+        for m in g.moves { done.push(" ${m.uci()}") }
+        done.push("\n")
+        count += 1
+        std.sys.Fs.write_atomic(out, std.bytes.of_str(done))?
+    }
+    std.sys.Stdio.eprintln("$count games")
+}
+
+/// Lets a referee review whole games. Each line gets the game and, after `|`, one word for each position:
+/// the score for White, the score of the second best move, and `!` if the best move is a brilliant.
+fn label(home: str, source: str, out: str, depth: u64, from: u64, step: u64, seconds: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let command: Vec<str> = ["$home\\node.exe", "--permission", "--allow-fs-read=$home", "$home\\torch.js"]
+    let r = arena.hunter.Referee.open(command)?
+    defer { arena.hunter.Referee.drop(move r) }
+    let done = ""
+    let (count, found, places): (u64, u64, u64) = (0, 0, 0)
+    let end = std.sys.Clock.now() + seconds * 1_000_000_000
+    let games = std.sys.Fs.read_text(source)?.lines()
+    let i = from
+    while i < games.len() && std.sys.Clock.now() < end {
+        // One that fell silent or left is replaced.
+        if r.gone || r.job.is_some() {
+            let fresh = arena.hunter.Referee.open(command)?
+            std.mem.swap(mut r, mut fresh)
+            arena.hunter.Referee.drop(move fresh)
+        }
+        let words = games[i].split(" ")
+        i += step
+        if words.len() < 23 { continue }
+        // A longer base text makes it a new game each time.
+        r.base = ""
+        r.ask(i, arena.chess.Pos.start().fen(), std.text.join(words[3..].to_vec(), " "), 3400, depth)
+        let patience = std.sys.Clock.now() + 60_000_000_000
+        while !r.gone && std.sys.Clock.now() < patience {
+            if r.listen() is .Some((_, all)) {
+                if all.len() == words.len() - 2 {
+                    done.push(games[i - step])
+                    done.push("|")
+                    for v in all {
+                        let good = v.next_class == "brilliant"
+                        if good { found += 1 }
+                        places += 1
+                        done.push("${v.score}/${v.second ?? v.score}${if good { "!" } else { "" }} ")
+                    }
+                    done.push("\n")
+                    count += 1
+                }
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+    }
+    std.sys.Fs.write_atomic(out, std.bytes.of_str(done))?
+    std.sys.Stdio.eprintln("$count games, $places positions, $found with a brilliant")
+}
+
+pub fn main() fails { std.sys.IoError, std.compress.zstd.Error, std.Malformed } {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        let n: Vec<u64> = []
+        for word in a { n.push(std.num.parse_u64(word) ?? 0) }
+        if a.len() >= 4 && a[0] == "games" { games(a[1], a[2], std.num.parse_u64(a[3]) ?? 1000)? }
+        else if a.len() >= 6 && a[0] == "spots" {
+            spots(a[1], a[2], std.num.parse_u64(a[3]) ?? 10, std.num.parse_u64(a[4]) ?? 0, std.num.parse_u64(a[5]) ?? 1000)?
+        }
+        else if a.len() >= 8 && a[0] == "match" {
+            play_games(a[1], a[2], std.num.parse_u64(a[3]) ?? 1, std.num.parse_u64(a[4]) ?? 1, a[5], std.num.parse_u64(a[6]) ?? 1500, std.num.parse_u64(a[7]) ?? 3000, if a.len() > 8 { a[8] } else { "" }, if a.len() > 9 { a[9] } else { "" })?
+        }
+        else if a.len() >= 5 && a[0] == "farm" { farm(a[1], a[2], n[3], n[4], a.len() > 5)? }
+        else if a.len() >= 8 && a[0] == "label" { label(a[1], a[2], a[3], n[4], n[5], n[6], n[7])? }
+        else if a.len() >= 4 && a[0] == "fit" { fit(a[3..].to_vec(), a[1], n[2])? }
+        else { std.sys.Stdio.eprintln("trainer games FILE.pgn.zst OUT.txt MOST") }
+    }
+}

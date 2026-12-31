@@ -1,0 +1,68 @@
+namespace arena.chess
+
+/// Counts the positions after `depth` half moves. The right numbers are published, so any mistake in the rules shows.
+priv fn count(p: Pos, depth: u64) -> u64 {
+    let moves = p.legal()
+    if depth == 1 { return moves.len() }
+    let n: u64 = 0
+    for m in moves { n += count(p.play(m), depth - 1) }
+    n
+}
+
+test "counts from the start" { assert count(Pos.start(), 3) == 8902 }
+
+test "counts with castling, pins and captures in passing" {
+    assert count(Pos.from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -"), 3) == 97862
+}
+
+test "counts in a rook ending with captures in passing" {
+    assert count(Pos.from_fen("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - -"), 4) == 43238
+}
+
+test "counts with promotions" {
+    assert count(Pos.from_fen("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq -"), 3) == 9467
+}
+
+test "counts in a tricky middle game" {
+    assert count(Pos.from_fen("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ -"), 3) == 62379
+}
+
+priv fn san(fen: str, uci: str) -> str {
+    let p = Pos.from_fen(fen)
+    let .Some(m) = p.read(uci) else { return "illegal" }
+    p.san(m)
+}
+
+test "notation" {
+    assert san("r3k2r/8/8/8/8/8/8/R3K2R w KQkq -", "e1g1") == "O-O"
+    assert san("r3k2r/8/8/8/8/8/8/R3K2R w KQkq -", "e1c1") == "O-O-O"
+    assert san("4k3/8/8/8/8/8/8/RN2K2R w - -", "a1a7") == "Ra7"
+    assert san("4k3/8/8/8/8/2N5/8/4K1N1 w - -", "c3e2") == "Nce2"
+    assert san("4k3/8/8/R7/8/8/8/R3K3 w - -", "a1a3") == "R1a3"
+    assert san("4k3/P7/8/8/8/8/8/4K3 w - -", "a7a8q") == "a8=Q+"
+    assert san("rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq -", "d8h4") == "Qh4#"
+    assert san("4k3/8/8/3pP3/8/8/8/4K3 w - d6", "e5d6") == "exd6"
+}
+
+test "too few men to win" {
+    assert Pos.from_fen("4k3/8/8/8/8/8/8/4KB2 w - -").dead()
+    assert !Pos.from_fen("4kb2/8/8/8/8/8/8/4KB2 w - -").dead()
+    assert !Pos.from_fen("4k3/8/8/8/8/8/P7/4K3 w - -").dead()
+    assert !Pos.from_fen("4k3/8/8/8/8/8/P7/4K3 w - -").can_win(true)
+}
+
+test "reads back every move and position it writes" {
+    for fen in [
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1"
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 3 40"
+        "rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3"
+        "4k3/8/8/R7/8/2N3N1/8/R3K3 w - - 12 60"
+    ] {
+        let p = Pos.from_fen(fen)
+        assert p.fen() == fen
+        for m in p.legal() { assert p.read_san(p.san(m)) == .Some(m) }
+    }
+    assert Pos.start().read_san("Nf3!?") is .Some(_)
+    assert Pos.start().read_san("Nf4") is .None
+}

@@ -1,0 +1,248 @@
+/// The radar: a small neural network that has learned from many games when a brilliant is near.
+/// It sees a position as a list of numbers and answers with two chances.
+namespace arena.hunter
+
+/// How many numbers the radar sees.
+pub const SEES: u64 = 57
+/// How many cells the network has in the middle.
+pub const CELLS: u64 = 32
+
+/// The highest score of the second best move, in hundredths of a pawn, for each step of the ladder.
+/// A move is no brilliant when the game is won without it, so this matters more than anything else.
+const LADDER: [i64; 8] = [-150, 0, 100, 200, 350, 500, 700, 1200]
+
+fn small(n: u64, most: f32) -> f32 { std.num.min(n.to_f32() / most, 2.0) }
+fn yes(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
+
+fn apart(a: u8, b: u8) -> u8 {
+    let f = if arena.chess.file(a) > arena.chess.file(b) { arena.chess.file(a) - arena.chess.file(b) } else { arena.chess.file(b) - arena.chess.file(a) }
+    let r = if arena.chess.rank(a) > arena.chess.rank(b) { arena.chess.rank(a) - arena.chess.rank(b) } else { arena.chess.rank(b) - arena.chess.rank(a) }
+    std.num.max(f, r)
+}
+
+/// How often one side attacks each square, and with which kinds of men.
+struct Sway { hits: [u8; 64], kinds: [u8; 64], pawns: [bool; 64] }
+
+fn sway(p: arena.chess.Pos, black: bool) -> Sway {
+    let s = Sway { hits: [0; 64], kinds: [0; 64], pawns: [false; 64] }
+    for i in 0..64u8 {
+        let man = p.at(i)
+        if man == 0 || arena.chess.is_black(man) != black { continue }
+        for to in p.reach(i) {
+            let t = to.to_u64()
+            s.hits[t] += 1
+            s.kinds[t] = s.kinds[t] | (1u8 << arena.chess.kind(man))
+            if arena.chess.kind(man) == arena.chess.PAWN { s.pawns[t] = true }
+        }
+    }
+    s
+}
+
+/// What the radar sees in a position, for the side to move. `score` and `second` are what its best and its second best
+/// move are worth to it, in hundredths of a pawn.
+pub fn see(p: arena.chess.Pos, score: i64, second: i64, ply: u64) -> Vec<f32> {
+    let me = p.black
+    let x: Vec<f32> = Vec.with_capacity(SEES)
+    x.push(chance_of(score).to_f32())
+    x.push(chance_of(second).to_f32())
+    let rung: u64 = 0
+    while rung < LADDER.len() && second > LADDER[rung] { rung += 1 }
+    for i in 0..LADDER.len() + 1 { x.push(yes(i == rung)) }
+    x.push(yes(score > 30_000))
+
+    // The men on the board, first mine and then theirs.
+    let men: [[u64; 7]; 2] = [[0; 7]; 2]
+    for man in p.men { if man != 0 { men[if arena.chess.is_black(man) == me { 0u64 } else { 1u64 }][arena.chess.kind(man).to_u64()] += 1 } }
+    for side in 0..2u64 {
+        x.push(small(men[side][2], 2.0))
+        x.push(small(men[side][3], 2.0))
+        x.push(small(men[side][4], 2.0))
+        x.push(small(men[side][5], 1.0))
+        x.push(small(men[side][1], 8.0))
+    }
+
+    // How close I am to their king, and they to mine.
+    let mine = sway(p, me)
+    let theirs = sway(p, !me)
+    let king = p.king(!me)
+    let own = p.king(me)
+    let (minors, rooks, queens, ring, bare, free): (u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0)
+    let (own_ring, own_free): (u64, u64) = (0, 0)
+    let shield: u64 = 0
+    for i in 0..64u8 {
+        let t = i.to_u64()
+        if apart(i, king) <= 1 {
+            ring += mine.hits[t].to_u64()
+            if mine.hits[t] > 0 && theirs.hits[t] <= 1 { bare += 1 }
+            if i != king && mine.hits[t] == 0 && (p.at(i) == 0 || arena.chess.is_black(p.at(i)) == me) { free += 1 }
+            if arena.chess.kind(p.at(i)) == arena.chess.PAWN && arena.chess.is_black(p.at(i)) != me { shield += 1 }
+        }
+        if apart(i, own) <= 1 {
+            own_ring += theirs.hits[t].to_u64()
+            if i != own && theirs.hits[t] == 0 && (p.at(i) == 0 || arena.chess.is_black(p.at(i)) != me) { own_free += 1 }
+        }
+        let man = p.at(i)
+        if man == 0 || arena.chess.is_black(man) != me { continue }
+        let near = false
+        for to in p.reach(i) { if apart(to, king) <= 1 { near = true } }
+        if near {
+            let k = arena.chess.kind(man)
+            if k == arena.chess.KNIGHT || k == arena.chess.BISHOP { minors += 1 } else if k == arena.chess.ROOK { rooks += 1 } else if k == arena.chess.QUEEN { queens += 1 }
+        }
+    }
+    x.push(small(minors, 2.0))
+    x.push(small(rooks, 2.0))
+    x.push(small(queens, 1.0))
+    x.push(small(ring, 8.0))
+    x.push(small(bare, 4.0))
+    x.push(small(free, 4.0))
+    x.push(small(shield, 3.0))
+    let rights = if me { p.castle & 3 } else { p.castle / 4 }
+    let home: u8 = if me { 0 } else { 7 }
+    x.push(yes(rights != 0 || (arena.chess.rank(king) == home && (arena.chess.file(king) == 3 || arena.chess.file(king) == 4))))
+    x.push(small(apart(king, home * 8 + arena.chess.file(king)).to_u64(), 3.0))
+    let open: u64 = 0
+    for f in 0..8u8 {
+        let off = if f > arena.chess.file(king) { f - arena.chess.file(king) } else { arena.chess.file(king) - f }
+        if off > 1 { continue }
+        let closed = false
+        for r in 1..7u8 { if arena.chess.kind(p.at(r * 8 + f)) == arena.chess.PAWN && arena.chess.is_black(p.at(r * 8 + f)) != me { closed = true } }
+        if !closed { open += 1 }
+    }
+    x.push(small(open, 2.0))
+    x.push(small(own_ring, 8.0))
+    x.push(small(own_free, 4.0))
+
+    // What hangs, and what I could offer.
+    let checked = p.in_check()
+    x.push(small(loose(p).to_u64(), 5.0))
+    let turned = p
+    turned.black = !me
+    turned.ep = arena.chess.NO_SQUARE
+    x.push(if checked { 0.0 } else { small(loose(turned).to_u64(), 5.0) })
+    let (checks, takes): (u64, u64) = (0, 0)
+    let gifts: [u64; 7] = [0; 7]
+    let moves = p.legal()
+    for m in moves {
+        let after = p.play(m)
+        let check = after.in_check()
+        let hit = p.at(m.to) != 0
+        if check { checks += 1 }
+        if hit { takes += 1 }
+        let took = WORTH[arena.chess.kind(p.at(m.to)).to_u64()]
+        let given = loose(after)
+        if given < 2 || given - took < 1 || m.promo != 0 { continue }
+        gifts[0] += 1
+        if check { gifts[1] += 1 }
+        if hit { gifts[2] += 1 }
+        if apart(m.to, king) <= 2 { gifts[3] += 1 }
+        let k = arena.chess.kind(p.at(m.from))
+        if k == arena.chess.QUEEN { gifts[4] += 1 } else if k == arena.chess.ROOK { gifts[5] += 1 } else { gifts[6] += 1 }
+    }
+    x.push(small(moves.len(), 30.0))
+    x.push(small(checks, 3.0))
+    x.push(small(gifts[0], 8.0))
+    x.push(small(gifts[1], 2.0))
+    x.push(small(gifts[2], 3.0))
+    x.push(small(gifts[3], 3.0))
+    x.push(small(gifts[4], 4.0))
+    x.push(small(gifts[5], 4.0))
+    x.push(small(gifts[6], 4.0))
+
+    // Men that still stand at home, pins, and attacks that a move would uncover.
+    let idle: [u64; 2] = [0; 2]
+    for f in 0..8u8 {
+        for r in [0u8, 7u8] {
+            let man = p.at(r * 8 + f)
+            let k = arena.chess.kind(man)
+            if (k == arena.chess.KNIGHT || k == arena.chess.BISHOP) && arena.chess.is_black(man) == (r == 7) { idle[if arena.chess.is_black(man) == me { 0u64 } else { 1u64 }] += 1 }
+        }
+    }
+    x.push(small(idle[0], 4.0))
+    x.push(small(idle[1], 4.0))
+    let lines: [u64; 4] = [0; 4]
+    let bitten: u64 = 0
+    for i in 0..64u8 {
+        let man = p.at(i)
+        if man == 0 || arena.chess.is_black(man) != me { continue }
+        if arena.chess.kind(man) != arena.chess.PAWN && theirs.pawns[i.to_u64()] { bitten += 1 }
+        for (between, target) in p.behind(i) {
+            let t = p.at(target)
+            if arena.chess.is_black(t) == me { continue }
+            let k = arena.chess.kind(t)
+            let at: u64 = if arena.chess.is_black(p.at(between)) != me { 0 } else { 2 }
+            if k == arena.chess.KING { lines[at] += 1 } else if k == arena.chess.QUEEN { lines[at + 1] += 1 }
+        }
+    }
+    for n in lines { x.push(small(n, 1.0)) }
+    x.push(small(takes, 5.0))
+    x.push(small(bitten, 2.0))
+    x.push(small(ply, 60.0))
+    x.push(yes(checked))
+    x.push(yes(arena.chess.file(king) / 4 != arena.chess.file(own) / 4))
+    x.push(yes(men[0][5] > 0 && men[1][5] > 0))
+    x
+}
+
+/// The network's numbers. Each input is first brought to the same size, then goes through one layer of cells.
+pub struct Net {
+    mean: Vec<f32>
+    scale: Vec<f32>
+    /// For each cell, one weight per input and one more on top.
+    first: Vec<f32>
+    /// For each of the two answers, one weight per cell and one more on top.
+    last: Vec<f32>
+}
+
+/// How many numbers a network has.
+pub const NET_SIZE: u64 = 2 * SEES + CELLS * (SEES + 1) + 2 * (CELLS + 1)
+
+pub fn Net.read(numbers: [f32]) -> Net {
+    let a = 2 * SEES
+    let b = a + CELLS * (SEES + 1)
+    Net { mean: numbers[..SEES].to_vec(), scale: numbers[SEES..a].to_vec(), first: numbers[a..b].to_vec(), last: numbers[b..].to_vec() }
+}
+
+/// Runs the network, and keeps what the cells said in `cells`.
+pub fn Net.run(n: Net, x: [f32], mut cells: Vec<f32>) -> (f32, f32) {
+    cells.clear()
+    for c in 0..CELLS {
+        let row = c * (SEES + 1)
+        let sum = n.first[row + SEES]
+        for i in 0..SEES { sum += n.first[row + i] * x[i] }
+        cells.push(if sum > 0.0 { sum } else { 0.0 })
+    }
+    let out: [f32; 2] = [0.0, 0.0]
+    for k in 0..2u64 {
+        let row = k * (CELLS + 1)
+        let sum = n.last[row + CELLS]
+        for c in 0..CELLS { sum += n.last[row + c] * cells[c] }
+        out[k] = 1.0 / (1.0 + std.f32.exp(0.0 - sum))
+    }
+    (out[0], out[1])
+}
+
+/// Brings what the radar sees to the size the network expects.
+pub fn Net.fit(n: Net, x: Vec<f32>) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(SEES)
+    for i in 0..SEES { out.push((x[i] - n.mean[i]) * n.scale[i]) }
+    out
+}
+
+/// How likely the side to move has a brilliant now, and how likely in one of its next few moves.
+pub fn Net.ask(n: Net, p: arena.chess.Pos, score: i64, second: i64, ply: u64) -> (f64, f64) {
+    let cells: Vec<f32> = []
+    let (now, later) = n.run(n.fit(see(p, score, second, ply)), mut cells)
+    (now.to_f64(), later.to_f64())
+}
+
+/// The same guess right after a move, before the other side has answered: what if they did nothing?
+/// `.None` when they are in check, because then they have to do something.
+pub fn Net.glance(n: Net, after: arena.chess.Pos, score: i64, ply: u64) -> Option<f64> {
+    if after.in_check() { return .None }
+    let p = after
+    p.black = !after.black
+    p.ep = arena.chess.NO_SQUARE
+    let (now, later) = n.ask(p, score, score, ply)
+    .Some(std.num.min(now + later, 1.0))
+}

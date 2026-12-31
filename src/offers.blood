@@ -1,0 +1,99 @@
+/// What a move gives away: the material the other side can take at once. Every sacrifice starts here.
+namespace arena.hunter
+
+/// What each kind of man is worth, in pawns.
+pub const WORTH: [i64; 7] = [0, 1, 3, 3, 5, 9, 100]
+
+/// The cheapest man of that colour that attacks `sq`.
+fn cheapest(p: arena.chess.Pos, sq: u8, by_black: bool) -> Option<u8> {
+    let best: Option<u8> = .None
+    let least: i64 = 1000
+    for from in arena.chess.attackers(p, sq, by_black) {
+        let worth = WORTH[arena.chess.kind(p.at(from)).to_u64()]
+        if worth < least { least = worth; best = .Some(from) }
+    }
+    best
+}
+
+/// What the side to move wins on `sq` when both sides capture there for as long as it pays.
+pub fn won_on(p: arena.chess.Pos, sq: u8) -> i64 {
+    let .Some(from) = cheapest(p, sq, p.black) else { return 0 }
+    let n = p
+    n.men[sq.to_u64()] = p.at(from)
+    n.men[from.to_u64()] = 0
+    n.black = !p.black
+    if arena.chess.kind(p.at(from)) == arena.chess.KING && n.attacked(sq, n.black) { return 0 }
+    std.num.max(0i64, WORTH[arena.chess.kind(p.at(sq)).to_u64()] - won_on(n, sq))
+}
+
+/// The most a side to move can win at once by taking a piece. Pawns don't count: giving one up is no brilliant.
+pub fn loose(p: arena.chess.Pos) -> i64 {
+    let most: i64 = 0
+    for m in p.legal() {
+        let k = arena.chess.kind(p.at(m.to))
+        if k == 0 || k == arena.chess.PAWN { continue }
+        let n = p.play(m)
+        let won = WORTH[k.to_u64()] - won_on(n, m.to)
+        if won > most { most = won }
+    }
+    most
+}
+
+/// How much a move gives up, in pawns: what can be taken after it, less what it took itself.
+pub fn offer(p: arena.chess.Pos, m: arena.chess.Move) -> i64 {
+    let took = WORTH[arena.chess.kind(p.at(m.to)).to_u64()]
+    let grew = if m.promo != 0 { WORTH[m.promo.to_u64()] - 1 } else { 0 }
+    loose(p.play(m)) - took - grew
+}
+
+/// What a move offers, in pawns, and what comes back for it.
+@derive(Copy) pub struct Gift {
+    /// What they win by taking the piece that moved, and by taking another one.
+    own: i64 = 0
+    other: i64 = 0
+    /// What they could have taken already, had it been their turn before the move.
+    old: i64 = 0
+    /// What the move took itself, and what I win at once after their best capture.
+    took: i64 = 0
+    back: i64 = 0
+    check: bool = false
+}
+
+pub fn gift(p: arena.chess.Pos, m: arena.chess.Move) -> Gift {
+    let after = p.play(m)
+    let g = Gift { took: WORTH[arena.chess.kind(p.at(m.to)).to_u64()], check: after.in_check() }
+    let most: i64 = 0
+    for reply in after.legal() {
+        let k = arena.chess.kind(after.at(reply.to))
+        if k == 0 || k == arena.chess.PAWN { continue }
+        let n = after.play(reply)
+        let won = WORTH[k.to_u64()] - won_on(n, reply.to)
+        if reply.to == m.to { g.own = std.num.max(g.own, won) } else { g.other = std.num.max(g.other, won) }
+        if won > most { most = won; g.back = loose(n) }
+    }
+    if !p.in_check() {
+        let turned = p
+        turned.black = !p.black
+        turned.ep = arena.chess.NO_SQUARE
+        g.old = loose(turned)
+    }
+    g
+}
+
+/// How many pawns' worth of men the side to move is ahead.
+pub fn lead(p: arena.chess.Pos) -> i64 {
+    let sum: i64 = 0
+    for man in p.men {
+        if man == 0 || arena.chess.kind(man) == arena.chess.KING { continue }
+        let worth = WORTH[arena.chess.kind(man).to_u64()]
+        sum += if arena.chess.is_black(man) == p.black { worth } else { 0 - worth }
+    }
+    sum
+}
+
+/// How many men are left on the board.
+pub fn men_left(p: arena.chess.Pos) -> u64 {
+    let n: u64 = 0
+    for man in p.men { if man != 0 { n += 1 } }
+    n
+}

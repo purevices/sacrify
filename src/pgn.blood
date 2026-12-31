@@ -1,0 +1,54 @@
+/// Reads games from PGN text, the format Lichess and Chess.com give games in.
+namespace arena.pgn
+
+/// One game: the ratings (0 when unknown), who won (1 White, 2 Black, 0 a draw or unknown) and its moves.
+pub struct Played { white: u64 = 0, black: u64 = 0, won: u64 = 0, moves: Vec<arena.chess.Move> = [] }
+
+fn rating(tag: str) -> u64 {
+    let parts = tag.split("\"")
+    if parts.len() < 2 { 0 } else { std.num.parse_u64(parts[1]) ?? 0 }
+}
+
+/// Reads the moves of one game. Stops at the first word that is no legal move.
+fn read_moves(text: str, mut g: Played) {
+    let p = arena.chess.Pos.start()
+    let depth: u64 = 0
+    for word in text.split(" ") {
+        // Remarks stand in braces, and other lines of play in brackets.
+        let quiet = depth > 0
+        for c in std.bytes.of_str(word) {
+            if c == 123 || c == 40 { depth += 1; quiet = true }
+            if (c == 125 || c == 41) && depth > 0 { depth -= 1 }
+        }
+        if quiet || word.is_empty() || word.ends_with(".") || word.starts_with("$") { continue }
+        if word == "1-0" { g.won = 1; return }
+        if word == "0-1" { g.won = 2; return }
+        if word == "1/2-1/2" || word == "*" { return }
+        // `12.Nf3` is a number and a move in one word.
+        let dot: Option<u64> = try word.find(".")
+        let move_text = if dot is .Some(d) { word[d + 1..].clone() } else { word.clone() }
+        let .Some(m) = p.read_san(move_text) else { return }
+        g.moves.push(m)
+        p = p.play(m)
+    }
+}
+
+/// Reads up to `most` games from the text, which may hold many.
+pub fn read(text: [u8], most: u64) -> Vec<Played> {
+    let games: Vec<Played> = []
+    let g = Played {}
+    let at: u64 = 0
+    while at < text.len() && games.len() < most {
+        let end = at
+        while end < text.len() && text[end] != 10 { end += 1 }
+        let line = std.text.from_utf8_lossy(text[at..end])
+        at = end + 1
+        if line.starts_with("[WhiteElo ") { g.white = rating(line) }
+        else if line.starts_with("[BlackElo ") { g.black = rating(line) }
+        else if !line.starts_with("[") && !line.trim().is_empty() {
+            read_moves(line.trim(), mut g)
+            games.push(std.mem.replace(mut g, Played {}))
+        }
+    }
+    move games
+}

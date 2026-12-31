@@ -1,0 +1,460 @@
+/// The rules of chess: positions, legal moves, notation.
+namespace arena.chess
+
+// A square is 0 (a1) to 63 (h8). A man is its kind, plus 8 when it is black. An empty square is 0.
+pub const PAWN: u8 = 1
+pub const KNIGHT: u8 = 2
+pub const BISHOP: u8 = 3
+pub const ROOK: u8 = 4
+pub const QUEEN: u8 = 5
+pub const KING: u8 = 6
+pub const BLACK: u8 = 8
+pub const NO_SQUARE: u8 = 64
+
+const KNIGHT_STEPS: [(i32, i32); 8] = [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)]
+/// The first four are a rook's, the others a bishop's.
+const LINES: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
+
+/// `promo` is the kind a pawn becomes, or 0.
+@derive(Copy, Eq) pub struct Move { from: u8, to: u8, promo: u8 = 0 }
+
+/// `castle` has a bit for each right: 1 and 2 for White's king and queen side, 4 and 8 for Black's.
+/// `ep` is the square a pawn can be captured on in passing, only when that capture is legal.
+@derive(Copy, Eq)
+pub struct Pos {
+    men: [u8; 64]
+    black: bool = false
+    castle: u8 = 0
+    ep: u8 = 64
+    /// Half moves since the last capture or pawn move.
+    quiet: u64 = 0
+    number: u64 = 1
+}
+
+pub fn kind(man: u8) -> u8 { man & 7 }
+pub fn is_black(man: u8) -> bool { man >= BLACK }
+pub fn file(sq: u8) -> u8 { sq % 8 }
+pub fn rank(sq: u8) -> u8 { sq / 8 }
+
+fn step(sq: u8, by: (i32, i32)) -> Option<u8> {
+    let f = file(sq).to_i32() + by.0
+    let r = rank(sq).to_i32() + by.1
+    if f < 0 || f > 7 || r < 0 || r > 7 { .None } else { .Some((r * 8 + f).to_u8()) }
+}
+
+pub fn Pos.start() -> Pos {
+    let men: [u8; 64] = [0; 64]
+    let back: [u8; 8] = [ROOK, KNIGHT, BISHOP, QUEEN, KING, BISHOP, KNIGHT, ROOK]
+    for f in 0..8u64 {
+        men[f] = back[f]
+        men[8 + f] = PAWN
+        men[48 + f] = PAWN + BLACK
+        men[56 + f] = back[f] + BLACK
+    }
+    Pos { men, castle: 15 }
+}
+
+pub fn Pos.at(p: Pos, sq: u8) -> u8 { p.men[sq.to_u64()] }
+
+/// Whether a man of the given colour attacks `sq`.
+pub fn Pos.attacked(p: Pos, sq: u8, by_black: bool) -> bool {
+    let side: u8 = if by_black { BLACK } else { 0 }
+    for by in KNIGHT_STEPS {
+        if step(sq, by) is .Some(s) { if p.at(s) == KNIGHT + side { return true } }
+    }
+    let back: i32 = if by_black { 1 } else { -1 }
+    for f in [-1i32, 1i32] {
+        if step(sq, (f, back)) is .Some(s) { if p.at(s) == PAWN + side { return true } }
+    }
+    for i in 0..8u64 {
+        let far = false
+        let here = sq
+        while step(here, LINES[i]) is .Some(s) {
+            let man = p.at(s)
+            if man != 0 {
+                let slider = if i < 4 { ROOK } else { BISHOP }
+                if is_black(man) == by_black {
+                    let k = kind(man)
+                    if k == slider || k == QUEEN || (k == KING && !far) { return true }
+                }
+                break
+            }
+            here = s
+            far = true
+        }
+    }
+    false
+}
+
+/// The squares the man on `from` attacks, whether or not a man of its own side stands there.
+pub fn Pos.reach(p: Pos, from: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let man = p.at(from)
+    let k = kind(man)
+    if k == PAWN {
+        let ahead: i32 = if is_black(man) { -1 } else { 1 }
+        for f in [-1i32, 1i32] { if step(from, (f, ahead)) is .Some(to) { out.push(to) } }
+    } else if k == KNIGHT {
+        for by in KNIGHT_STEPS { if step(from, by) is .Some(to) { out.push(to) } }
+    } else if k != 0 {
+        let first: u64 = if k == BISHOP { 4 } else { 0 }
+        let last: u64 = if k == ROOK { 4 } else { 8 }
+        for d in first..last {
+            let here = from
+            while step(here, LINES[d]) is .Some(to) {
+                out.push(to)
+                if p.at(to) != 0 || k == KING { break }
+                here = to
+            }
+        }
+    }
+    out
+}
+
+/// The men a slider on `from` looks at with exactly one man between: pairs of the man between and the one behind.
+pub fn Pos.behind(p: Pos, from: u8) -> Vec<(u8, u8)> {
+    let out: Vec<(u8, u8)> = []
+    let k = kind(p.at(from))
+    if k != BISHOP && k != ROOK && k != QUEEN { return out }
+    let first: u64 = if k == BISHOP { 4 } else { 0 }
+    let last: u64 = if k == ROOK { 4 } else { 8 }
+    for d in first..last {
+        let between: Option<u8> = .None
+        let here = from
+        while step(here, LINES[d]) is .Some(to) {
+            if p.at(to) != 0 {
+                if between is .Some(b) { out.push((b, to)); break }
+                between = .Some(to)
+            }
+            here = to
+        }
+    }
+    out
+}
+
+/// The squares of all men of the given colour that attack `sq`.
+pub fn attackers(p: Pos, sq: u8, by_black: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let side: u8 = if by_black { BLACK } else { 0 }
+    for by in KNIGHT_STEPS {
+        if step(sq, by) is .Some(s) { if p.at(s) == KNIGHT + side { out.push(s) } }
+    }
+    let back: i32 = if by_black { 1 } else { -1 }
+    for f in [-1i32, 1i32] {
+        if step(sq, (f, back)) is .Some(s) { if p.at(s) == PAWN + side { out.push(s) } }
+    }
+    for i in 0..8u64 {
+        let far = false
+        let here = sq
+        while step(here, LINES[i]) is .Some(s) {
+            let man = p.at(s)
+            if man != 0 {
+                let slider = if i < 4 { ROOK } else { BISHOP }
+                let k = kind(man)
+                if is_black(man) == by_black && (k == slider || k == QUEEN || (k == KING && !far)) { out.push(s) }
+                break
+            }
+            here = s
+            far = true
+        }
+    }
+    out
+}
+
+pub fn Pos.king(p: Pos, black: bool) -> u8 {
+    let man = if black { KING + BLACK } else { KING }
+    for sq in 0..64u64 { if p.men[sq] == man { return sq.to_u8() } }
+    NO_SQUARE
+}
+
+/// The side to move is in check.
+pub fn Pos.in_check(p: Pos) -> bool {
+    let k = p.king(p.black)
+    k != NO_SQUARE && p.attacked(k, !p.black)
+}
+
+fn add_pawn(mut out: Vec<Move>, from: u8, to: u8) {
+    if rank(to) == 0 || rank(to) == 7 {
+        for promo in [QUEEN, ROOK, BISHOP, KNIGHT] { out.push(Move { from, to, promo }) }
+    } else { out.push(Move { from, to }) }
+}
+
+/// Moves that follow how the men move, but may leave the king in check.
+fn Pos.rough(p: Pos) -> Vec<Move> {
+    let out: Vec<Move> = Vec.with_capacity(48)
+    for i in 0..64u64 {
+        let man = p.men[i]
+        if man == 0 || is_black(man) != p.black { continue }
+        let from = i.to_u8()
+        let k = kind(man)
+        if k == PAWN {
+            let ahead: i32 = if p.black { -1 } else { 1 }
+            if step(from, (0, ahead)) is .Some(one) {
+                if p.at(one) == 0 {
+                    add_pawn(mut out, from, one)
+                    let home: u8 = if p.black { 6 } else { 1 }
+                    if rank(from) == home {
+                        if step(one, (0, ahead)) is .Some(two) { if p.at(two) == 0 { out.push(Move { from, to: two }) } }
+                    }
+                }
+            }
+            for f in [-1i32, 1i32] {
+                if step(from, (f, ahead)) is .Some(to) {
+                    let hit = p.at(to)
+                    if to == p.ep || (hit != 0 && is_black(hit) != p.black) { add_pawn(mut out, from, to) }
+                }
+            }
+            continue
+        }
+        if k == KNIGHT {
+            for by in KNIGHT_STEPS {
+                if step(from, by) is .Some(to) {
+                    let hit = p.at(to)
+                    if hit == 0 || is_black(hit) != p.black { out.push(Move { from, to }) }
+                }
+            }
+            continue
+        }
+        let first: u64 = if k == BISHOP { 4 } else { 0 }
+        let last: u64 = if k == ROOK { 4 } else { 8 }
+        for d in first..last {
+            let here = from
+            while step(here, LINES[d]) is .Some(to) {
+                let hit = p.at(to)
+                if hit == 0 || is_black(hit) != p.black { out.push(Move { from, to }) }
+                if hit != 0 || k == KING { break }
+                here = to
+            }
+        }
+        if k == KING { p.add_castling(mut out, from) }
+    }
+    out
+}
+
+fn Pos.add_castling(p: Pos, mut out: Vec<Move>, from: u8) {
+    let rights = if p.black { p.castle / 4 } else { p.castle & 3 }
+    if rights == 0 || p.attacked(from, !p.black) { return }
+    if rights & 1 != 0 && p.at(from + 1) == 0 && p.at(from + 2) == 0 && !p.attacked(from + 1, !p.black) {
+        out.push(Move { from, to: from + 2 })
+    }
+    if rights & 2 != 0 && p.at(from - 1) == 0 && p.at(from - 2) == 0 && p.at(from - 3) == 0 && !p.attacked(from - 1, !p.black) {
+        out.push(Move { from, to: from - 2 })
+    }
+}
+
+/// The castling rights that end when a man leaves or lands on `sq`.
+fn rights_lost(sq: u8) -> u8 {
+    if sq == 0 { 2 } else if sq == 4 { 3 } else if sq == 7 { 1 } else if sq == 56 { 8 } else if sq == 60 { 12 } else if sq == 63 { 4 } else { 0 }
+}
+
+/// Makes a move without asking whether it is legal.
+fn Pos.make(p: Pos, m: Move) -> Pos {
+    let n = p
+    let man = p.at(m.from)
+    let k = kind(man)
+    let took = p.at(m.to) != 0
+    n.men[m.from.to_u64()] = 0
+    n.men[m.to.to_u64()] = if m.promo != 0 { m.promo + (man & BLACK) } else { man }
+    n.ep = NO_SQUARE
+    if k == PAWN {
+        if m.to == p.ep { n.men[(rank(m.from) * 8 + file(m.to)).to_u64()] = 0 }
+        let (lo, hi) = if m.from < m.to { (m.from, m.to) } else { (m.to, m.from) }
+        if hi - lo == 16 { n.ep = lo + 8 }
+    }
+    if k == KING && file(m.from) == 4 {
+        let row = rank(m.from) * 8
+        if file(m.to) == 6 { n.men[(row + 5).to_u64()] = n.at(row + 7); n.men[(row + 7).to_u64()] = 0 }
+        if file(m.to) == 2 { n.men[(row + 3).to_u64()] = n.at(row); n.men[row.to_u64()] = 0 }
+    }
+    let lost = rights_lost(m.from) | rights_lost(m.to)
+    n.castle = p.castle & (15 - lost)
+    n.quiet = if took || k == PAWN { 0 } else { p.quiet + 1 }
+    n.number = if p.black { p.number + 1 } else { p.number }
+    n.black = !p.black
+    n
+}
+
+fn Pos.safe(p: Pos, m: Move) -> bool {
+    // A king that jumps two files when it isn't castling can't happen: `rough` only makes it for castling.
+    let n = p.make(m)
+    let k = n.king(p.black)
+    k == NO_SQUARE || !n.attacked(k, !p.black)
+}
+
+pub fn Pos.legal(p: Pos) -> Vec<Move> {
+    let out = p.rough()
+    out.retain { m => p.safe(m) }
+    out
+}
+
+/// Makes a legal move. The capture in passing is kept only if it is possible, so that two positions
+/// are equal exactly when the rules call them the same.
+pub fn Pos.play(p: Pos, m: Move) -> Pos {
+    let n = p.make(m)
+    if n.ep != NO_SQUARE {
+        let can = false
+        for r in n.legal() { if r.to == n.ep && kind(n.at(r.from)) == PAWN { can = true } }
+        if !can { n.ep = NO_SQUARE }
+    }
+    n
+}
+
+pub fn Pos.same(a: Pos, b: Pos) -> bool { a.men == b.men && a.black == b.black && a.castle == b.castle && a.ep == b.ep }
+
+/// Neither side has enough men left to ever give checkmate.
+pub fn Pos.dead(p: Pos) -> bool {
+    let knights: u64 = 0
+    let light: u64 = 0
+    let dark: u64 = 0
+    for i in 0..64u8 {
+        let k = kind(p.at(i))
+        if k == PAWN || k == ROOK || k == QUEEN { return false }
+        if k == KNIGHT { knights += 1 }
+        if k == BISHOP { if (file(i) + rank(i)) % 2 == 0 { dark += 1 } else { light += 1 } }
+    }
+    if knights == 0 { light == 0 || dark == 0 } else { knights == 1 && light + dark == 0 }
+}
+
+/// Whether this side could still win on time. A bare king, or a king and one knight or bishop, can't.
+pub fn Pos.can_win(p: Pos, black: bool) -> bool {
+    let minor: u64 = 0
+    for man in p.men {
+        if man == 0 || is_black(man) != black { continue }
+        let k = kind(man)
+        if k == PAWN || k == ROOK || k == QUEEN { return true }
+        if k == KNIGHT || k == BISHOP { minor += 1 }
+    }
+    minor > 1
+}
+
+const FILES: str = "abcdefgh"
+const RANKS: str = "12345678"
+const LETTERS: str = " PNBRQK"
+
+fn letter(of: str, i: u8) -> str { of[i.to_u64()..i.to_u64() + 1].clone() }
+
+pub fn square_name(sq: u8) -> str { "${letter(FILES, file(sq))}${letter(RANKS, rank(sq))}" }
+
+/// The move as an engine writes it, such as `e2e4` or `e7e8q`.
+pub fn Move.uci(m: Move) -> str {
+    let s = "${square_name(m.from)}${square_name(m.to)}"
+    if m.promo != 0 { s.push(letter(" pnbrqk", m.promo)) }
+    s
+}
+
+/// The legal move an engine means, if there is one.
+pub fn Pos.read(p: Pos, uci: str) -> Option<Move> {
+    for m in p.legal() { if m.uci() == uci { return .Some(m) } }
+    .None
+}
+
+/// The move in standard notation, such as `Nbd7`, `exd5` or `O-O#`.
+pub fn Pos.san(p: Pos, m: Move) -> str {
+    let man = p.at(m.from)
+    let k = kind(man)
+    let s = ""
+    if k == KING && file(m.from) == 4 && (file(m.to) == 6 || file(m.to) == 2) {
+        s.push(if file(m.to) == 6 { "O-O" } else { "O-O-O" })
+    } else {
+        let takes = p.at(m.to) != 0 || (k == PAWN && m.to == p.ep)
+        if k == PAWN { if takes { s.push(letter(FILES, file(m.from))) } } else {
+            s.push(letter(LETTERS, k))
+            let (twin, same_file, same_rank) = (false, false, false)
+            for o in p.legal() {
+                if o.to == m.to && o.from != m.from && p.at(o.from) == man {
+                    twin = true
+                    if file(o.from) == file(m.from) { same_file = true }
+                    if rank(o.from) == rank(m.from) { same_rank = true }
+                }
+            }
+            if twin && (!same_file || same_rank) { s.push(letter(FILES, file(m.from))) }
+            if twin && same_file { s.push(letter(RANKS, rank(m.from))) }
+        }
+        if takes { s.push("x") }
+        s.push(square_name(m.to))
+        if m.promo != 0 { s.push("="); s.push(letter(LETTERS, m.promo)) }
+    }
+    let n = p.play(m)
+    if n.in_check() { s.push(if n.legal().is_empty() { "#" } else { "+" }) }
+    s
+}
+
+/// Reads a move in standard notation, as people and game files write it. Extra marks such as `+` or `!` don't matter.
+pub fn Pos.read_san(p: Pos, text: str) -> Option<Move> {
+    let of: u8 = PAWN
+    let squares: Vec<u8> = []
+    let promo: u8 = 0
+    let castles: u64 = 0
+    for c in std.bytes.of_str(text) {
+        if c == 79 || c == 48 { castles += 1; continue }
+        let named: u8 = if c == 78 { KNIGHT } else if c == 66 { BISHOP } else if c == 82 { ROOK } else if c == 81 { QUEEN } else if c == 75 { KING } else { 0 }
+        // A letter before the squares names the man, and one after them what the pawn becomes.
+        if named != 0 { if squares.is_empty() { of = named } else { promo = named } }
+        if (c >= 97 && c <= 104) || (c >= 49 && c <= 56) { squares.push(c) }
+    }
+    if castles > 1 {
+        let to: u8 = if castles == 2 { 6 } else { 2 }
+        for m in p.legal() { if kind(p.at(m.from)) == KING && file(m.from) == 4 && file(m.to) == to { return .Some(m) } }
+        return .None
+    }
+    let n = squares.len()
+    if n < 2 || squares[n - 2] < 97 || squares[n - 1] > 56 { return .None }
+    let to = (squares[n - 1] - 49) * 8 + squares[n - 2] - 97
+    for m in p.legal() {
+        if m.to != to || m.promo != promo || kind(p.at(m.from)) != of { continue }
+        let fits = true
+        for i in 0..n - 2 {
+            let c = squares[i]
+            if c >= 97 { if file(m.from) != c - 97 { fits = false } } else if rank(m.from) != c - 49 { fits = false }
+        }
+        if fits { return .Some(m) }
+    }
+    .None
+}
+
+/// The position in Forsyth-Edwards notation.
+pub fn Pos.fen(p: Pos) -> str {
+    let s = ""
+    for r in 0..8u8 {
+        let gap: u64 = 0
+        for f in 0..8u8 {
+            let man = p.at((7 - r) * 8 + f)
+            if man == 0 { gap += 1; continue }
+            if gap > 0 { s.push("$gap"); gap = 0 }
+            s.push(letter(if is_black(man) { " pnbrqk" } else { LETTERS }, kind(man)))
+        }
+        if gap > 0 { s.push("$gap") }
+        if r < 7 { s.push("/") }
+    }
+    s.push(if p.black { " b " } else { " w " })
+    if p.castle == 0 { s.push("-") }
+    for i in 0..4u8 { if (p.castle >> i) & 1 != 0 { s.push(letter("KQkq", i)) } }
+    let ep = if p.ep == NO_SQUARE { "-" } else { square_name(p.ep) }
+    s.push(" $ep ${p.quiet} ${p.number}")
+    s
+}
+
+/// Reads a position in Forsyth-Edwards notation. Only for tests and trusted text.
+pub fn Pos.from_fen(fen: str) -> Pos {
+    let parts = fen.split(" ")
+    let men: [u8; 64] = [0; 64]
+    let (f, r): (u64, u64) = (0, 7)
+    for c in std.bytes.of_str(parts[0]) {
+        if c == 47 { r -= 1; f = 0; continue }
+        if c >= 49 && c <= 56 { f += (c - 48).to_u64(); continue }
+        let low = if c >= 97 { c } else { c + 32 }
+        let k: u8 = if low == 112 { PAWN } else if low == 110 { KNIGHT } else if low == 98 { BISHOP } else if low == 114 { ROOK } else if low == 113 { QUEEN } else { KING }
+        men[r * 8 + f] = if c >= 97 { k + BLACK } else { k }
+        f += 1
+    }
+    let castle: u8 = 0
+    if parts[2].contains("K") { castle += 1 }
+    if parts[2].contains("Q") { castle += 2 }
+    if parts[2].contains("k") { castle += 4 }
+    if parts[2].contains("q") { castle += 8 }
+    let ep = NO_SQUARE
+    for sq in 0..64u8 { if square_name(sq) == parts[3] { ep = sq } }
+    let quiet: u64 = if parts.len() > 4 { std.num.parse_u64(parts[4]) ?? 0 } else { 0 }
+    let number: u64 = if parts.len() > 5 { std.num.parse_u64(parts[5]) ?? 1 } else { 1 }
+    Pos { men, black: parts[1] == "b", castle, ep, quiet, number }
+}

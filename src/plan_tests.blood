@@ -1,0 +1,138 @@
+namespace arena.hunter
+
+/// Morphy's most famous game, up to the move before the one that wins it.
+const MORPHY: str = "e2e4 e7e5 g1f3 d7d6 d2d4 c8g4 d4e5 g4f3 d1f3 d6e5 f1c4 g8f6 f3b3 d8e7 b1c3 c7c6 c1g5 b7b5 c3b5 c6b5 c4b5 b8d7 e1c1 a8d8 d1d7 d8d7 h1d1 e7e6"
+
+priv fn near(a: f64, b: f64) -> bool { a - b < 0.0001 && b - a < 0.0001 }
+
+test "reads a scout's report" {
+    let r = read_seen([
+        "info depth 7 multipv 1 score cp 20 nodes 5 pv e2e4 e7e5", "info depth 7 multipv 2 score cp 10 nodes 5 pv d2d4"
+        "info depth 8 multipv 1 score cp 35 nodes 9 pv d2d4", "info depth 8 multipv 2 score mate -3 nodes 9 pv g2g4"
+    ])
+    assert r.len() == 2 && r[0].uci == "d2d4" && r[0].chance > 0.5 && r[1].uci == "g2g4" && r[1].chance < 0.001
+}
+
+test "a sound gift may be a brilliant, and nothing else" {
+    let p = arena.after("$MORPHY b5d7 f6d7")
+    // He gives his queen and mates.
+    assert glow(p, [Seen { uci: "b3b8", chance: mating(2) }, Seen { uci: "b3e6", chance: 0.6 }]) > 0.4
+    // It is worth less in a game that is won anyway.
+    assert glow(p, [Seen { uci: "b3b8", chance: mating(2) }, Seen { uci: "b3e6", chance: mating(9) }]) < 0.3
+    // Here the gift isn't sound, and here it isn't one.
+    assert glow(p, [Seen { uci: "b3e6", chance: 0.6 }, Seen { uci: "b3b8", chance: 0.1 }]) == DARK
+    assert glow(p, [Seen { uci: "b3e6", chance: 0.6 }]) == DARK && glow(p, []) == DARK
+}
+
+test "a brilliant after a likely reply is worth hoping for" {
+    let p = Plan.new(arena.after(MORPHY), 28, Taste {})
+    p.consider(0, "b5d7", 0.99)
+    p.consider(0, "b5b8", 0.99)
+    // The second one isn't a legal move.
+    assert p.ideas.len() == 1 && p.asking.len() == 1
+    p.hear(0, [("f6d7", 0.8)])
+    assert p.spots.len() == 2 && p.spots[1].line == "b5d7 f6d7" && p.scouting.len() == 1
+    let radar = Net.read(LEARNED)
+    p.report(1, [Seen { uci: "b3b8", chance: mating(2) }, Seen { uci: "b3e6", chance: 0.6 }], radar)
+    assert near(p.ideas[0].known, 0.8) && p.ideas[0].hope > 0.3 && p.ideas[0].hope < 0.8
+    // The referee has the last word.
+    p.settle(1, true)
+    assert near(p.sums(1)[0].0, 0.8) && near(p.sums(1)[0].1, 0.0)
+    p.settle(1, false)
+    assert near(p.sums(1)[0].0, 0.0)
+}
+
+test "a reply that ends the game leaves nothing to look at" {
+    let p = Plan.new(arena.after("f2f3 e7e5"), 2, Taste {})
+    p.consider(0, "g2g4", 0.1)
+    p.hear(0, [("d8h4", 0.7), ("b8c6", 0.2)])
+    assert p.spots.len() == 2 && p.spots[1].line == "g2g4 b8c6" && near(p.ideas[0].known, 0.7)
+}
+
+test "my next move counts too, less what it costs" {
+    let radar = Net.read(LEARNED)
+    let p = Plan.new(arena.chess.Pos.start(), 0, Taste {})
+    p.consider(0, "e2e4", 0.55)
+    p.hear(0, [("e7e5", 0.9)])
+    p.report(1, [Seen { uci: "g1f3", chance: 0.55 }], radar)
+    p.spots[1].later = 0.1
+    p.widen(1, [Seen { uci: "g1f3", chance: 0.55 }, Seen { uci: "f1c4", chance: 0.54 }, Seen { uci: "e1e2", chance: 0.3 }], radar)
+    // The king's walk is too expensive to try.
+    assert p.spots[1].count == 2 && p.tried() == 1 && p.asking.len() == 3
+    // Until the replies are known, only the radar has an opinion.
+    let radars = expect(p.taste, 0.1)
+    assert radars > 0.3 && radars < 0.4 && near(p.outlook(1), radars)
+    for j in 1..3u64 {
+        p.ideas[j].known = 0.8
+        p.ideas[j].fair = 0.8 * p.ideas[j].chance
+        if p.ideas[j].uci == "f1c4" { p.ideas[j].hope = 0.3 }
+    }
+    // A hope of 0.3 for 0.01 of the winning chances, which are worth twice as much as a brilliant.
+    assert near(p.outlook(1), 0.3 - 0.01 / 0.5 + REST * radars)
+    assert near(p.sums(1)[0].1, 0.9 * (1.0 - DARK) * p.outlook(1))
+}
+
+test "a move that people don't punish costs less" {
+    let radar = Net.read(LEARNED)
+    let p = Plan.new(arena.chess.Pos.start(), 0, Taste { nerve: 0.5 })
+    // The best reply makes this a bad move, but only one player in ten finds it.
+    p.consider(0, "g2g4", 0.4)
+    assert near(p.chance(0), 0.4)
+    p.hear(0, [("d7d5", 0.1), ("e7e5", 0.5), ("c7c5", 0.4)])
+    p.report(1, [Seen { uci: "g1f3", chance: 0.4 }], radar)
+    p.report(2, [Seen { uci: "g1f3", chance: 0.6 }], radar)
+    p.report(3, [Seen { uci: "g1f3", chance: 0.6 }], radar)
+    assert near(p.chance(0), 0.5 * 0.4 + 0.5 * 0.58)
+    p.taste.nerve = 0.0
+    assert near(p.chance(0), 0.4)
+}
+
+test "a referee checks where the radar sees more than the scouts" {
+    let radar = Net.read(LEARNED)
+    let p = Plan.new(arena.chess.Pos.start(), 0, Taste {})
+    p.consider(0, "e2e4", 0.55)
+    p.hear(0, [("e7e5", 0.3), ("c7c5", 0.3), ("e7e6", 0.3)])
+    for s in 1..4u64 { p.report(s, [Seen { uci: "g1f3", chance: 0.5 }], radar); p.spots[s].guess = 0.0001 }
+    assert p.doubt([false, false, false, false]) is .None
+    p.spots[1].guess = 0.01
+    p.spots[3].guess = 0.02
+    assert p.doubt([false, false, false, false]) == .Some(3) && p.doubt([false, false, false, true]) == .Some(1)
+}
+
+test "it thinks on where it is likely to get" {
+    let radar = Net.read(LEARNED)
+    let p = Plan.new(arena.chess.Pos.start(), 0, Taste {})
+    p.consider(0, "e2e4", 0.55)
+    p.consider(0, "g2g4", 0.44)
+    p.hear(0, [("e7e5", 0.3), ("c7c5", 0.5)])
+    p.hear(1, [("d7d5", 0.5)])
+    assert p.next(2) is .None
+    for s in 1..4u64 { p.report(s, [Seen { uci: "g1f3", chance: 0.5 }], radar); p.spots[s].later = 0.1 }
+    assert p.next(2) == .Some(2)
+    p.spots[2].wide = true
+    assert p.next(2) == .Some(1)
+}
+
+test "a helper takes the next question while it is busy with the first" {
+    provide { std.sys.Host } {
+        let h: Option<Helper> = try Helper.open(["dist/stockfish.exe"], SCOUT_SETUP)
+        let .Some(h) = move h else { return }
+        h.ask(7, "position startpos moves f2f3 e7e5 g2g4\ngo depth 5\n")
+        h.ask(8, "setoption name MultiPV value 2\nposition startpos\ngo depth 5\n")
+        let got: Vec<(u64, Vec<Seen>)> = []
+        for _i in 0..2000u64 {
+            for (job, said) in h.listen() { got.push((job, read_seen(said))) }
+            if got.len() == 2 || h.gone { break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        Helper.drop(move h)
+        assert got.len() == 2 && got[0].0 == 7 && got[1].0 == 8
+        assert got[0].1.len() == 1 && got[0].1[0].uci == "d8h4" && got[1].1.len() == 2
+    }
+}
+
+test "it remembers where the game has been" {
+    let line: Vec<arena.chess.Pos> = [arena.chess.Pos.start(), arena.after("g1f3"), arena.after("g1f3 g8f6"), arena.after("g1f3 g8f6 f3g1")]
+    // The knights go home, and it is the first position again.
+    assert been(line, arena.after("g1f3 g8f6 f3g1 f6g8")) && !been(line, arena.after("g1f3 g8f6 f3g1 e7e6"))
+}

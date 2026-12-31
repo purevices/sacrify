@@ -1,0 +1,94 @@
+namespace arena
+
+priv fn go(mut g: Game, moves: str, now: u64) -> bool {
+    for w in moves.split(" ") {
+        let .Some(m) = g.now().read(w) else { return false }
+        let ply = g.moves.len()
+        if !g.play(ply, m, now) { return false }
+    }
+    true
+}
+
+priv fn won(g: Game, black: bool, why: str) -> bool { if g.result is .Some(r) { r.black_won == .Some(black) && r.why == why } else { false } }
+priv fn drawn(g: Game, why: str) -> bool { if g.result is .Some(r) { r.black_won is .None && r.why == why } else { false } }
+
+test "checkmate ends the game" {
+    let g = Game.new(.Friend, 60_000, 0)
+    assert go(mut g, "f2f3 e7e5 g2g4 d8h4", 0)
+    assert won(g, true, "by checkmate")
+    assert g.since is .None
+}
+
+test "clocks start with the first move and get the bonus after it" {
+    let g = Game.new(.Friend, 60_000, 2_000)
+    assert go(mut g, "e2e4", 50_000)
+    assert g.time_left(false, 50_000) == 60_000
+    assert go(mut g, "e7e5", 55_000)
+    assert g.time_left(true, 99_000) == 57_000
+    assert g.time_left(false, 56_000) == 59_000
+}
+
+test "a move after the time ran out loses" {
+    let g = Game.new(.Friend, 60_000, 0)
+    assert go(mut g, "e2e4", 0)
+    assert !go(mut g, "e7e5", 60_001)
+    assert won(g, false, "on time")
+}
+
+test "a takeback gives the time back" {
+    let g = Game.new(.Friend, 60_000, 0)
+    assert go(mut g, "e2e4", 0)
+    assert go(mut g, "e7e5", 10_000)
+    assert g.takeback(20_000)
+    assert g.black_to_move()
+    assert g.time_left(true, 20_000) == 50_000
+}
+
+test "pausing stops the clock" {
+    let g = Game.new(.Friend, 60_000, 0)
+    assert go(mut g, "e2e4", 0)
+    g.pause(5_000)
+    assert g.time_left(true, 90_000) == 55_000
+    g.resume(100_000)
+    assert g.time_left(true, 101_000) == 54_000
+}
+
+test "threefold repetition" {
+    let g = Game.new(.Friend, 0, 0)
+    assert go(mut g, "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8", 0)
+    assert drawn(g, "by threefold repetition")
+}
+
+test "a solo game can branch off from an earlier move" {
+    let g = Game.new(.Solo, 60_000, 0)
+    assert g.base == 0
+    assert go(mut g, "e2e4 e7e5 g1f3", 0)
+    let .Some(m) = g.line[1].read("c7c5") else { assert false; return }
+    assert g.play(1, m, 0)
+    assert g.sans.len() == 2 && g.sans[1] == "c5"
+}
+
+test "notation of a whole game" {
+    let g = Game.new(.Friend, 0, 0)
+    assert go(mut g, "e2e4 e7e5 g1f3", 0)
+    g.resign(g.black_to_move(), 0)
+    assert g.pgn("Ann", "Bo").ends_with("[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 1-0")
+}
+
+test "brilliant moves are counted, written down and taken back" {
+    let g = Game.new(.Friend, 0, 0)
+    assert go(mut g, "e2e4 e7e5 g1f3", 0)
+    assert g.shine(3) && !g.shine(3) && !g.shine(4) && !g.shine(0)
+    assert g.shine(2)
+    assert g.brilliants(false) == 1 && g.brilliants(true) == 1
+    assert g.pgn("Ann", "Bo").ends_with("1. e4 e5 $$3 2. Nf3 $$3 *")
+    assert g.takeback(0)
+    assert g.brilliants(false) == 0 && g.brilliants(true) == 1
+}
+
+test "clock text" {
+    assert clock_text(600_000) == "10:00"
+    assert clock_text(9_400) == "0:09.4"
+    assert clock_text(3_661_000) == "1:01:01"
+    assert clock_text(0) == "0:00"
+}
