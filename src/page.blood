@@ -1,0 +1,514 @@
+/// Everything around the board: the bars at the top and bottom, the list of games and bots, and the panel beside the board.
+namespace arena.app
+
+const TITLE: f32 = 34.0
+const TOOLS: f32 = 52.0
+const STATUS: f32 = 36.0
+const EDGE: f32 = 10.0
+const GAP: f32 = 10.0
+const LIST: f32 = 232.0
+const SIDE: f32 = 320.0
+/// The room around what is in the panel, and how wide that is.
+const PAD: f32 = 16.0
+const WIDE: f32 = 288.0
+/// Room for the name of a setting, and for the setting itself.
+const NAMES: f32 = 100.0
+const FIELDS: f32 = 188.0
+const WAVE: f32 = 40.0
+
+fn draw(s: App, mut v: ui.View<Msg>) {
+    let t = tones(s.light)
+    let (w, h) = (v.width(), v.height())
+    let tall = h - TITLE - TOOLS - STATUS
+    // What the icon under the pointer does.
+    let tip = ""
+    v.stack("root", ui.Box { style: v.style(ui.Style { bg: .Some(t.base) }), w: .Fill, h: .Fill }) { mut v =>
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            title_bar(s, mut v, t)
+            toolbar(s, mut v, t, mut tip)
+            v.row("body", ui.Box { h: .Fixed { pt: tall }, gap: GAP, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+                library(s, mut v, t)
+                let room = w - EDGE * 2.0 - LIST - GAP
+                v.row("main", ui.Box { style: v.style(card(t)), w: .Fixed { pt: room }, h: .Fill }) { mut v =>
+                    table(s, mut v, t, ui.Size { w: room - SIDE - 1.0, h: tall })
+                    v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(t.faint) }), w: .Fixed { pt: 1.0 }, h: .Fill })
+                    v.col("pane", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill }) { mut v => if s.game is .None || s.missing() { setup(s, mut v, t) } else { playing(s, mut v, t, tall, mut tip) } }
+                }
+            }
+            status_bar(s, mut v, t, tip)
+        }
+        if s.sheet is .Some(k) { menu(s, mut v, t, k, ui.Size { w, h }) }
+        if s.ask is .Some(a) { alert(s, mut v, t, a) }
+    }
+    if !(s.sheet is .None) || !(s.ask is .None) { v.key(.Escape, ui.Mods {}, .Back); return }
+    if s.game is .None { return }
+    v.key(.Left, ui.Mods {}, .Step(-1))
+    v.key(.Right, ui.Mods {}, .Step(1))
+    v.key(.Up, ui.Mods {}, .Go(0))
+    v.key(.Down, ui.Mods {}, .Last)
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.key(.Char { ch: 102 }, ui.Mods {}, .Flip)
+    v.key(.Char { ch: 114 }, ui.Mods {}, .Replay)
+}
+
+// ---- around it all ----
+
+fn title_bar(s: App, mut v: ui.View<Msg>, t: Tones) {
+    v.stack("title", ui.Box { h: .Fixed { pt: TITLE } }) { mut v =>
+        v.row("name", ui.Box { h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            if !s.logo.is_none() { v.image("logo", ui.Size { w: 20.0, h: 20.0 }, s.logo) }
+            v.text("t", NAME, v.style(ink(12.0, MEDIUM, t.soft)))
+        }
+        v.row("now", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", score_line(s), v.style(ink(11.5, MONO, t.soft))) }
+    }
+}
+
+fn toolbar(s: App, mut v: ui.View<Msg>, t: Tones, mut tip: str) {
+    v.row("tools", ui.Box { h: .Fixed { pt: TOOLS }, align: .Center, gap: 8.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+        let written = if s.game is .Some(g) { !g.moves.is_empty() } else { false }
+        pill(mut v, t, "flip", TURN, "Turn board", .Plain, .Hug, .Flip)
+        pill(mut v, t, "copy", if s.copied { CHECK } else { COPY }, if s.copied { "Copied" } else { "Copy game" }, if written { .Plain } else { .Off }, .Hug, .Copy)
+        v.space()
+        if !(s.game is .None) { pill(mut v, t, "new", PLUS, "New game", .Plain, .Hug, .New) }
+        let what = if s.sound { "Turn the sounds off" } else { "Turn the sounds on" }
+        if icon_button(mut v, t, "sound", if s.sound { LOUD } else { MUTE }, what, true, .Sound) { tip = what }
+        let what = if s.light { "Dark look" } else { "Light look" }
+        if icon_button(mut v, t, "theme", if s.light { MOON } else { SUN }, what, true, .Theme) { tip = what }
+    }
+}
+
+fn status_bar(s: App, mut v: ui.View<Msg>, t: Tones, tip: str) {
+    v.row("status", ui.Box { h: .Fixed { pt: STATUS }, align: .Center, gap: 18.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        if s.game is .None { v.text("hint", "Pick who to play on the left", v.style(ink(12.0, TEXT, t.dim))) } else {
+            keycap(mut v, t, "step", ["←", "→"], "Step through the moves")
+            keycap(mut v, t, "replay", ["R"], "Replay")
+            keycap(mut v, t, "flip", ["F"], "Turn board")
+        }
+        v.space()
+        v.text("note", if tip.is_empty() { engine_note(s) } else { tip }, v.style(ink(11.5, MONO, t.dim)))
+    }
+}
+
+/// Everything there is to play, with a bot a click away.
+fn library(s: App, mut v: ui.View<Msg>, t: Tones) {
+    let bots = arena.bots()
+    v.col("list", ui.Box { style: v.style(card(t)), w: .Fixed { pt: LIST }, h: .Fill }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v => v.text("t", "Play", v.style(ink(13.0, STRONG, t.text))) }
+        v.col("modes", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+            let kinds: [(arena.Mode, str, str); 3] = [(.Friend, PEOPLE, "With a friend"), (.Solo, SWAP, "Both sides"), (.Bot, ROBOT, "Against a bot")]
+            for i in 0..kinds.len() {
+                let (mode, glyph, label) = kinds[i]
+                let on = s.mode() == mode
+                entry(mut v, t, i, label, on, 36.0, .Plan(mode)) { mut v =>
+                    icon(mut v, "icon", glyph, 14.0, if on { t.text } else { t.soft })
+                    v.text_box("label", label, .Fill, .Hug, v.style(ink(13.0, MEDIUM, if on { t.text } else { t.soft })))
+                    if mode == .Bot { v.text("n", "${bots.len()}", v.style(ink(12.0, MONO, t.soft))) }
+                }
+            }
+        }
+        hairline(mut v, t, "line")
+        v.scroll("bots", ui.Box { h: .Fill }) { mut v =>
+            for n in 0..bots.len() {
+                // The hunter came last, and stands first.
+                let i = (n + bots.len() - 1) % bots.len()
+                let b = bots[i].clone()
+                entry(mut v, t, i, b.name, s.mode() == .Bot && s.bot == i, 50.0, .Against(i)) { mut v =>
+                    tile(mut v, t, 31.0) { mut v => if b.hunts { v.text("t", "!!", v.style(ink(13.0, HEAVY, teal_text(s.light)))) } else { v.text("t", GLYPHS[b.man], v.style(ink(19.0, MEN, t.soft))) } }
+                    v.col("who", ui.Box { gap: 1.0 }) { mut v =>
+                        v.text("name", b.name, v.style(ink(13.0, MEDIUM, t.text)))
+                        v.text("level", if b.hunts { "Hunts for brilliants" } else if b.high == 0 { "Full strength" } else { "${b.low} to ${b.high} Elo" }, v.style(ink(12.0, TEXT, t.dim)))
+                    }
+                    if !(s.fetch is .Here) && !b.script.is_empty() { icon(mut v, "get", GET, 12.0, t.dim) }
+                }
+            }
+        }
+    }
+}
+
+// ---- the panel ----
+
+fn heading(mut v: ui.View<Msg>, t: Tones, title: str, about: str, h: ui.Sizing) {
+    v.col("heading", ui.Box { h, gap: 3.0, pad: ui.Insets { left: PAD, top: 14.0, right: PAD, bottom: 14.0 } }) { mut v =>
+        v.text("title", title, v.style(ink(18.0, STRONG, t.text)))
+        v.describe_heading()
+        v.text("about", about, v.style(ui.Style { font: ui.Font { size_pt: 13.0, face: TEXT, line_height: 19.0 }, color: .Some(t.soft) }))
+    }
+}
+
+/// The name of a setting with the setting beside it.
+fn setting(mut v: ui.View<Msg>, t: Tones, key: str, name: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
+        v.text_box("name", name, .Fixed { pt: NAMES }, .Hug, v.style(ink(13.0, TEXT, t.soft)))
+        body(mut v)
+    }
+}
+
+/// A setting that is on or off.
+fn switch_row(mut v: ui.View<Msg>, t: Tones, key: str, name: str, on: bool, move msg: Msg) {
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
+        v.text_box("name", name, .Fill, .Hug, v.style(ink(13.0, TEXT, t.soft)))
+        toggle(mut v, t, "on", on, name, move msg)
+    }
+}
+
+/// A rating on a slider. `full` adds a last step above all ratings, which is 0.
+fn rating(mut v: ui.View<Msg>, t: Tones, key: str, name: str, elo: u64, low: u64, high: u64, full: bool, send: |u64| -> Msg) {
+    let steps = (high - low) / arena.ELO_STEP + if full { 1 } else { 0 }
+    let at = if elo == 0 { steps } else { (std.num.clamp(elo, low, high) - low) / arena.ELO_STEP }
+    let value = if elo == 0 { "Full" } else { "$elo" }
+    setting(mut v, t, key, name) { mut v =>
+        slider(mut v, t, "slider", "$name: $value", at.to_f32() / steps.to_f32(), steps, FIELDS - 42.0) { share => send(arena.elo_at((share * steps.to_f32() + 0.5).to_u64(), low, high)) }
+        v.text_box("value", value, .Fixed { pt: 42.0 }, .Hug, v.style(right(ink(12.0, MONO_STRONG, t.text))))
+    }
+}
+
+/// How much there is of the bots, as `47 of 116 MB`.
+fn so_far(got: u64, all: u64) -> str { if all == 0 { "Starting" } else { "${got / 1_000_000} of ${all / 1_000_000} MB" } }
+
+/// What stands in for the settings of a bot that isn't there yet.
+fn getting(s: App, mut v: ui.View<Msg>, t: Tones) {
+    let coming = s.fetch is .Coming { .. }
+    v.col("getting", ui.Box { gap: 16.0, pad: ui.Insets.xy(PAD, 14.0) }) { mut v =>
+        let words = ui.Style { font: ui.Font { size_pt: 13.0, face: TEXT, line_height: 19.0 }, color: .Some(t.soft) }
+        v.text("about", "This bot isn't on your PC yet. Eight of the nine bots and all opening books come from GitHub, in one download of 115 MB.", v.style(words))
+        if s.fetch is .Failed(why) { v.text("why", why, v.style(ui.Style { color: .Some(t.danger_text), ..words })) }
+        if s.fetch is .Coming { got, all } {
+            let share = got.to_f32() / std.num.max(all, 1).to_f32()
+            v.col("how_far", ui.Box { gap: 10.0 }) { mut v =>
+                let part = v.spring("share", share, motion.REFLOW)
+                v.stack("bar", ui.Box { h: .Fixed { pt: 4.0 } }) { mut v =>
+                    v.rect("track", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(t.lifted) }), h: .Fill })
+                    v.rect("part", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(t.main) }), w: .Fixed { pt: std.num.clamp(part, 0.014, 1.0) * WIDE }, h: .Fill })
+                }
+                v.row("numbers", ui.Box { align: .Center }) { mut v =>
+                    v.text("size", so_far(got, all), v.style(ink(12.0, MONO, t.dim)))
+                    v.space()
+                    v.text("share", "${(share * 100.0).to_u64()}%", v.style(ink(12.0, MONO_STRONG, t.text)))
+                }
+            }
+        }
+    }
+    v.space()
+    v.col("foot", ui.Box { pad: ui.Insets.all(PAD) }) { mut v =>
+        pill(mut v, t, "get", if coming { "" } else { GET }, if coming { "Stop" } else if s.fetch is .Failed(_) { "Try again" } else { "Get the bots" }, if coming { .Plain } else { .Main }, .Fill, .Fetch)
+    }
+}
+
+/// Whose moves to suggest, and how many.
+fn hint_settings(s: App, mut v: ui.View<Msg>, t: Tones) {
+    if s.fetch is .Here {
+        setting(mut v, t, "style", "Personality") { mut v => pick(mut v, t, "pick", "Personality", arena.STYLES[s.hint_style], FIELDS, .HintStyle) }
+        rating(mut v, t, "elo", "Elo", s.hint_elo, 400, 3400, true) { elo => .HintElo(elo) }
+    } else {
+        // Both need Komodo.
+        let coming = s.fetch is .Coming { .. }
+        setting(mut v, t, "style", "Personality") { mut v => pill(mut v, t, "get", if coming { "" } else { GET }, if coming { "Getting the bots" } else { "Get the bots" }, if coming { .Off } else { .Plain }, .Fixed { pt: FIELDS }, .Fetch) }
+    }
+    setting(mut v, t, "count", "Arrows") { mut v => choice(mut v, t, "pick", ["1", "2", "3", "4", "5"], s.hint_count - 1, FIELDS, MONO) { i => .HintCount(i + 1) } }
+}
+
+fn setup(s: App, mut v: ui.View<Msg>, t: Tones) {
+    let b = arena.bots()[s.bot].clone()
+    let (title, about) = match s.plan {
+        .Friend => ("With a friend", "Two people at this PC, taking turns. The best moves stay hidden until the game is over.")
+        .Solo => ("Both sides", "Move White and Black yourself while the engine shows the best moves. Go back at any point to try something else.")
+        .Bot => (b.name.clone(), b.about.clone())
+    }
+    heading(mut v, t, title, about, .Hug)
+    hairline(mut v, t, "line")
+    if s.missing() { getting(s, mut v, t); return }
+    v.col("form", ui.Box { gap: 10.0, pad: ui.Insets.xy(PAD, 14.0) }) { mut v =>
+        if s.plan == .Solo {
+            switch_row(mut v, t, "hints", "Show the best moves", s.hints, .Hints)
+            if s.hints { hint_settings(s, mut v, t) }
+        } else {
+            if s.plan == .Bot {
+                if b.styles { setting(mut v, t, "style", "Personality") { mut v => pick(mut v, t, "pick", "Personality", arena.STYLES[s.bot_style], FIELDS, .Style) } }
+                if b.high != 0 { rating(mut v, t, "elo", if b.hunts { "Your Elo" } else { "Elo" }, s.bot_elo, b.low, b.high, !b.hunts) { elo => .BotElo(elo) } }
+                if s.fetch is .Here { setting(mut v, t, "book", "Opening book") { mut v => pick(mut v, t, "pick", "Opening book", arena.BOOKS[s.bot_book].0, FIELDS, .Book) } }
+            } else {
+                let field = v.style(ui.Style { radius: 10.0, bg: .Some(t.inset), border: .Some(t.line), border_w: 1.0, pad: ui.Insets.xy(12.0, 8.0), color: .Some(t.text), font: ui.Font { size_pt: 13.0, face: MEDIUM } })
+                setting(mut v, t, "first", "First player") { mut v => v.field("name", "First player", s.first, ui.FieldSpec { w: .Fixed { pt: FIELDS }, style: field }) { move x => .Name { second: false, text: move x } } }
+                setting(mut v, t, "second", "Second player") { mut v => v.field("name", "Second player", s.second, ui.FieldSpec { w: .Fixed { pt: FIELDS }, style: field }) { move x => .Name { second: true, text: move x } } }
+            }
+            setting(mut v, t, "who", "White") { mut v => choice(mut v, t, "pick", if s.plan == .Bot { ["You", "Random", "Bot"] } else { ["First", "Random", "Second"] }, s.who, FIELDS, MEDIUM) { i => .Who(i) } }
+            let (min, sec) = TIMES[s.time]
+            setting(mut v, t, "time", "Time") { mut v =>
+                v.text_box("means", if min == 0 { "No clocks" } else if sec > 0 { "$min min, and $sec s back a move" } else if min == 1 { "1 minute each" } else { "$min minutes each" }, .Fixed { pt: FIELDS }, .Hug, v.style(right(ink(12.0, TEXT, t.dim))))
+            }
+            choice(mut v, t, "times", ["1", "3+2", "5", "10", "15+10", "Off"], s.time, WIDE, MONO) { i => .Time(i) }
+            if s.plan == .Bot { switch_row(mut v, t, "hints", "Show the best moves", s.hints, .Hints) } else { switch_row(mut v, t, "auto", "Turn the board after each move", s.auto_flip, .AutoFlip) }
+        }
+    }
+    v.space()
+    v.col("foot", ui.Box { pad: ui.Insets.all(PAD) }) { mut v => pill(mut v, t, "start", "", if s.plan == .Solo { "Open the board" } else { "Start game" }, .Main, .Fill, .Start) }
+}
+
+fn points(half: u64) -> str { if half % 2 == 0 { "${half / 2}" } else if half == 1 { "½" } else { "${half / 2}½" } }
+
+/// Who plays whom, how that stands and how long they have. Nothing when there is nothing to count.
+fn score_line(s: App) -> str {
+    let .Some(g) = s.game else { return "" }
+    if g.mode == .Solo { return "" }
+    let clock = if g.base == 0 { "no clocks" } else if g.bonus > 0 { "${g.base / 60_000}+${g.bonus / 1000}" } else { "${g.base / 60_000} min" }
+    if g.mode == .Bot { "You ${points(s.you_score)} – ${points(s.bot_score)} ${s.bot_name()} · $clock" } else { "${s.first} ${points(s.first_score)} – ${points(s.second_score)} ${s.second} · $clock" }
+}
+
+/// What the engine is doing.
+fn engine_note(s: App) -> str {
+    if s.fetch is .Coming { got, all } { "Getting the bots · ${so_far(got, all)}" } else if !s.engine { "Stockfish not found" } else if s.helping() && !s.lines.is_empty() { "Stockfish 19 · depth ${s.lines[0].depth}" } else { "Stockfish 19" }
+}
+
+/// Whose turn it is or who won, and a word about it.
+fn status(s: App) -> (str, str) {
+    let .Some(g) = s.game else { return ("", "") }
+    let solo = g.mode == .Solo
+    if g.result is .Some(r) {
+        if !solo || s.ply == g.moves.len() {
+            let why = "${r.why[0..1].upper()}${r.why[1..]}"
+            return match r.black_won { .Some(b) => ("${if solo { if b { "Black" } else { "White" } } else { s.label(b) }} won", why), .None => ("Draw", why) }
+        }
+    }
+    if s.paused() { return ("Paused", "The clocks are stopped") }
+    let p = s.pos()
+    if solo {
+        let sub = if p.in_check() { "In check" } else if s.ply < g.moves.len() { "Play a move here to branch off" } else { "You play both sides" }
+        return (if p.black { "Black to move" } else { "White to move" }, sub)
+    }
+    let b = g.black_to_move()
+    let side = if b { "Black" } else { "White" }
+    if s.bot_to_move() { return (s.name(b), if s.bot_lost { "This bot stopped working" } else if arena.bots()[s.bot].hunts { "Hunting for a brilliant move" } else { "Thinking" }) }
+    let sub = if g.moves.is_empty() { if g.base > 0 { "$side starts, and with that the clocks" } else { "$side starts" } } else if g.now().in_check() { "$side to move, and in check" } else { "$side to move" }
+    (if s.mode() == .Bot { "Your turn" } else { s.name(b) }, sub)
+}
+
+fn playing(s: App, mut v: ui.View<Msg>, t: Tones, tall: f32, mut tip: str) {
+    let .Some(g) = s.game else { return }
+    let (title, about) = status(s)
+    heading(mut v, t, title, about, .Fixed { pt: 74.0 })
+    hairline(mut v, t, "line1")
+    let two = g.mode != .Solo && !s.over()
+    let feet: f32 = 28.0 + 34.0 + if two { 42.0 } else { 0.0 }
+    let room = tall - 74.0 - 3.0 - (14.0 + WAVE + 56.0) - feet
+    if s.may_help() {
+        room -= best(s, mut v, t, room - 100.0, mut tip) + 1.0
+        hairline(mut v, t, "line2")
+    } else {
+        v.col("auto", ui.Box { pad: ui.Insets.xy(PAD, 5.0) }) { mut v => switch_row(mut v, t, "auto", "Turn the board after each move", s.auto_flip, .AutoFlip) }
+        hairline(mut v, t, "line2")
+        room -= 45.0
+    }
+    moves(s, mut v, t, g, room)
+    hairline(mut v, t, "line3")
+    seek(s, mut v, t, g, mut tip)
+    hairline(mut v, t, "line4")
+    actions(s, mut v, t, g)
+}
+
+fn actions(s: App, mut v: ui.View<Msg>, t: Tones, g: arena.Game) {
+    let half: ui.Sizing = .Fixed { pt: (WIDE - 8.0) / 2.0 }
+    let begun = !g.moves.is_empty()
+    v.col("actions", ui.Box { gap: 8.0, pad: ui.Insets.xy(PAD, 14.0) }) { mut v =>
+        if g.mode == .Solo { pill(mut v, t, "back", UNDO, "Take back", if begun { .Plain } else { .Off }, .Fill, .Takeback) } else if s.over() {
+            pill(mut v, t, "again", SYNC, "Rematch, colors swapped", .Main, .Fill, .Rematch)
+        } else {
+            let can = begun && !s.paused()
+            v.row("a", ui.Box { gap: 8.0 }) { mut v =>
+                pill(mut v, t, "back", UNDO, "Take back", if can { .Plain } else { .Off }, if g.base > 0 { half } else { .Fill }, .Takeback)
+                if g.base > 0 { pill(mut v, t, "pause", if s.paused() { PLAY } else { PAUSE }, if s.paused() { "Resume" } else { "Pause" }, if s.paused() { .Main } else if begun { .Plain } else { .Off }, half, .Pause) }
+            }
+            v.row("b", ui.Box { gap: 8.0 }) { mut v =>
+                if g.mode == .Friend { pill(mut v, t, "draw", "", "Draw", if begun { .Plain } else { .Off }, half, .Want(.Draw)) }
+                pill(mut v, t, "resign", FLAG, "Resign", if begun { .Plain } else { .Off }, if g.mode == .Friend { half } else { .Fill }, .Want(.Resign))
+            }
+        }
+    }
+}
+
+/// The suggested moves, a switch for them and their options. `most` is the room there is. Says how tall it is.
+fn best(s: App, mut v: ui.View<Msg>, t: Tones, most: f32, mut tip: str) -> f32 {
+    let row: f32 = 30.0
+    let fit = std.num.max((std.num.max(most - 52.0, 0.0) / row).to_u64(), 1)
+    let rows = std.num.min(s.hint_count, fit)
+    let tuning = s.tuning && s.engine
+    let tall: f32 = if tuning { if s.fetch is .Here { 180.0 } else { 136.0 } } else if s.helping() { 44.0 + rows.to_f32() * row + 8.0 } else { 44.0 }
+    v.col("best", ui.Box { h: .Fixed { pt: tall } }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+            // With a style or a rating these are no longer the best moves, but what such a player would choose.
+            let who = if s.hint_style == 0 { "" } else { "${arena.STYLES[s.hint_style]} " }
+            v.text_box("t", if !s.styled() { "Best moves" } else if s.hint_elo == 0 { "${who}moves" } else { "$who${s.hint_elo} Elo" }, .Fill, .Hug, v.style(ink(13.0, STRONG, t.text)))
+            if s.engine {
+                let what = if s.tuning { "Done" } else { "Options for the best moves" }
+                if icon_button(mut v, t, "tune", if s.tuning { CHECK } else { GEAR }, what, true, .Tune) { tip = what }
+                toggle(mut v, t, "on", s.hints, "Show the best moves", .Hints)
+            }
+        }
+        if tuning { v.col("tuning", ui.Box { gap: 10.0, pad: ui.Insets.xy(PAD, 0.0) }) { mut v => hint_settings(s, mut v, t) } } else if s.helping() {
+            if s.tips.is_empty() {
+                v.row("none", ui.Box { h: .Fixed { pt: row }, align: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v => v.text("t", if s.pos().legal().is_empty() { "The game is over here" } else { "Thinking" }, v.style(ink(13.0, TEXT, t.dim))) }
+            }
+            for i in 0..std.num.min(s.tips.len(), rows) { best_line(s, mut v, t, i, row) }
+        }
+    }
+    tall
+}
+
+fn best_line(s: App, mut v: ui.View<Msg>, t: Tones, i: u64, tall: f32) {
+    let l = s.tips[i].line.clone()
+    let live = s.can_move()
+    let st = v.style(ui.Style { bg: .Some(t.card), hover_bg: .Some(if live { t.wash } else { t.card }), pressed_bg: .Some(if live { t.lifted } else { t.card }), pad: ui.Insets.xy(PAD, 0.0), clip_children: true })
+    v.row_ix(i, ui.Box { style: st, h: .Fixed { pt: tall }, align: .Center, gap: 10.0 }) { mut v =>
+        if live { v.on_click(.Follow(i)) }
+        mark(mut v, i, s.tips[i].grade, 18.0, false)
+        let p = s.pos()
+        let (first, rest) = ("", "")
+        for k in 0..std.num.min(l.moves.len(), 5) {
+            let .Some(m) = p.read(l.moves[k]) else { break }
+            let san = p.san(m)
+            if k == 0 { first = san.clone() } else { rest.push(san); rest.push(" ") }
+            p = p.play(m)
+        }
+        v.text_box("first", first, .Fixed { pt: 52.0 }, .Hug, v.style(ink(13.0, STRONG, t.text)))
+        v.text_box("rest", rest, .Fill, .Fixed { pt: 18.0 }, v.style(ink(12.5, TEXT, t.dim)))
+        v.text_box("score", l.text(), .Fixed { pt: 44.0 }, .Hug, v.style(right(ink(12.0, MONO_STRONG, t.soft))))
+    }
+}
+
+/// The moves around the one on the board, as many as fit. The wheel steps through the game.
+fn moves(s: App, mut v: ui.View<Msg>, t: Tones, g: arena.Game, tall: f32) {
+    let line: f32 = 28.0
+    let fit = std.num.max(((tall - 16.0) / line).to_u64(), 1)
+    let rows = (g.moves.len() + 1) / 2
+    let at = if s.ply == 0 { 0 } else { (s.ply - 1) / 2 }
+    let from: u64 = 0
+    if rows > fit { from = std.num.min(if at > fit / 2 { at - fit / 2 } else { 0 }, rows - fit) }
+    v.col("moves", ui.Box { style: v.style(ui.Style { clip_children: true }), h: .Fixed { pt: tall }, pad: ui.Insets.xy(PAD, 8.0) }) { mut v =>
+        if rows == 0 { v.row("none", ui.Box { h: .Fixed { pt: line }, align: .Center }) { mut v => v.text("t", "Moves appear here", v.style(ink(13.0, TEXT, t.dim))) } }
+        for n in from..std.num.min(from + fit, rows) {
+            v.row_ix(n, ui.Box { h: .Fixed { pt: line }, align: .Center }) { mut v =>
+                v.text_box("n", "${n + 1}", .Fixed { pt: 32.0 }, .Hug, v.style(ink(12.0, MONO, t.dim)))
+                for k in 0..2u64 {
+                    let i = n * 2 + k
+                    if i >= g.sans.len() { continue }
+                    let here = s.ply == i + 1
+                    let shines = s.shines(i + 1)
+                    let cell = v.style(ui.Style {
+                        corners: .Capsule, bg: .Some(if here { t.main } else { t.card }), hover_bg: .Some(if here { t.main } else { t.wash }), pressed_bg: .Some(if here { t.main } else { t.lifted }), pad: ui.Insets.xy(11.0, 0.0)
+                        font: ui.Font { size_pt: 13.0, face: if here || shines { STRONG } else { MEDIUM } }, color: .Some(if shines { teal_text(s.light != here) } else if here { t.on_main } else { t.text })
+                    })
+                    v.button_box("m$k", if shines { "${g.sans[i]}!!" } else { g.sans[i].clone() }, .Fixed { pt: 122.0 }, .Fixed { pt: 25.0 }, cell, .Go(i + 1))
+                }
+            }
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel), { move ev => match ev.kind { .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(.Step(if dy > 0.0 { 1 } else { -1 })) }, _ => .Pass } })
+}
+
+/// The whole game at a glance, and the buttons to walk through it. The wave goes up where White is better and down where Black is.
+fn seek(s: App, mut v: ui.View<Msg>, t: Tones, g: arena.Game, mut tip: str) {
+    let most = g.moves.len()
+    v.col("seek", ui.Box { pad: ui.Insets { left: PAD, top: 14.0, right: PAD, bottom: 0.0 } }) { mut v =>
+        let bars: u64 = 72
+        v.stack("wave", ui.Box { h: .Fixed { pt: WAVE } }) { mut v =>
+            if most > 0 {
+                v.on_click(.Go(s.ply))
+                v.describe_label("Move ${s.ply} of $most")
+                if v.hovered() == v.scope_id() { tip = "Up: White is better, down: Black is better" }
+                v.on_drag { ev => if ev.kind is .Start || ev.kind is .Move { .Some(.Go((ev.ratio_x() * most.to_f32() + 0.5).to_u64())) } else { .None } }
+            }
+            v.canvas("bars", ui.Size { w: WIDE, h: WAVE }) { mut c, _ =>
+                let step = WIDE / bars.to_f32()
+                let here = if most == 0 { 0.0 } else { s.ply.to_f32() / most.to_f32() * WIDE }
+                let (middle, reach) = (WAVE / 2.0, WAVE / 2.0 - 2.0)
+                for i in 0..bars {
+                    let x = (i.to_f32() + 0.5) * step
+                    let share: Option<f32> = if most == 0 { .None } else { s.share_between(x / WIDE * most.to_f32()) }
+                    let lead = (share ?? 0.5) * 2.0 - 1.0
+                    // Small leads look bigger than they are, or nobody would see them.
+                    let far = std.f32.sqrt(std.f32.abs(lead)) * reach
+                    c.line(ui.canvas.Pt.new(x, middle), ui.canvas.Pt.new(x, middle - if lead > 0.0 { far + 0.1 } else { 0.0 - far - 0.1 }), ui.canvas.StrokeStyle { width: 2.5, ink: if x <= here { t.main } else { t.high }, caps: ui.CAP_ROUND })
+                }
+                for ply in g.brilliant {
+                    let x = std.num.clamp(ply.to_f32() / most.to_f32() * WIDE, 1.5, WIDE - 1.5)
+                    c.line(ui.canvas.Pt.new(x, middle), ui.canvas.Pt.new(x, if ply % 2 == 1 { middle - reach } else { middle + reach }), ui.canvas.StrokeStyle { width: 2.5, ink: teal(), caps: ui.CAP_ROUND })
+                }
+                if most > 0 { let x = std.num.clamp(here, 0.75, WIDE - 0.75); c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, WAVE), ui.canvas.StrokeStyle { width: 1.5, ink: t.text }) }
+            }
+            v.decorative()
+        }
+        v.row("tray", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, gap: 2.0 }) { mut v =>
+            v.text_box("at", "${s.ply}/$most", .Fixed { pt: 52.0 }, .Hug, v.style(ink(12.0, MONO_STRONG, t.soft)))
+            let (back, more) = (s.ply > 0, s.ply < most)
+            if icon_button(mut v, t, "first", FIRST, "To the start", back, .Go(0)) { tip = "To the start" }
+            if icon_button(mut v, t, "prev", LEFT, "One move back", back, .Step(-1)) { tip = "One move back" }
+            let on = !(s.replay is .None)
+            let st = v.style(ui.Style { corners: .Circle, bg: .Some(t.main), hover_bg: .Some(if most > 0 { t.main_over } else { t.main }), pressed_bg: .Some(t.main_over), opacity: if most > 0 { 1.0 } else { 0.35 } })
+            v.row("gap", ui.Box { w: .Hug, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                v.row("play", ui.Box { style: st, w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 42.0 }, align: .Center, justify: .Center }) { mut v =>
+                    if most > 0 { v.on_click(.Replay) }
+                    v.describe_label(if on { "Stop the replay" } else { "Replay the game" })
+                    if v.hovered() == v.scope_id() { tip = if on { "Stop the replay" } else { "Replay the game" } }
+                    icon(mut v, "icon", if on { PAUSE } else { PLAY }, 16.0, t.on_main)
+                }
+            }
+            if icon_button(mut v, t, "next", RIGHT, "One move on", more, .Step(1)) { tip = "One move on" }
+            if icon_button(mut v, t, "last", LAST, "To the end", more, .Last) { tip = "To the end" }
+        }
+    }
+}
+
+// ---- on top of it all ----
+
+/// A list to choose from, under what opened it.
+fn menu(s: App, mut v: ui.View<Msg>, t: Tones, kind: Sheet, all: ui.Size) {
+    let rows: Vec<str> = []
+    let at = match kind {
+        .Style => { for n in arena.STYLES { rows.push(n.clone()) }; s.bot_style }
+        .Book => { for (n, _) in arena.BOOKS { rows.push(n.clone()) }; s.bot_book }
+        .HintStyle => { for n in arena.STYLES { rows.push(n.clone()) }; s.hint_style }
+    }
+    let wide = std.num.max(s.anchor.w, FIELDS)
+    let tall = rows.len().to_f32() * 32.0 + 12.0
+    // Opened with the keyboard, it doesn't know where it belongs, and goes to the middle.
+    let (x, y) = if s.anchor.w == 0.0 { ((all.w - wide) / 2.0, (all.h - tall) / 2.0) } else { (s.anchor.x, s.anchor.y + s.anchor.h + 6.0) }
+    if y + tall > all.h - 8.0 { y = std.num.max(s.anchor.y - 6.0 - tall, 8.0) }
+    v.stack("menu", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()), overlay: true }), w: .Fill, h: .Fill }) { mut v =>
+        v.on_click(.Back)
+        v.describe_label("Close the list")
+        spot(mut v, "at", x, y) { mut v =>
+            let st = v.style(ui.Style { radius: 14.0, bg: .Some(t.sheet), border: .Some(t.line), border_w: 1.0, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: if s.light { 0.16 } else { 0.5 }, blocks_input: true, fade_enter: true })
+            v.col("card", ui.Box { style: st, w: .Fixed { pt: wide }, h: .Fixed { pt: tall }, pad: ui.Insets.all(6.0) }) { mut v =>
+                for i in 0..rows.len() {
+                    let st = v.style(ui.Style { radius: 9.0, bg: .Some(t.sheet), hover_bg: .Some(t.lifted), pressed_bg: .Some(t.lifted), pad: ui.Insets.xy(10.0, 0.0) })
+                    v.row_ix(i, ui.Box { style: st, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
+                        v.on_click(.Pick(i))
+                        v.describe_label(rows[i])
+                        v.text_box("name", rows[i], .Fill, .Hug, v.style(ink(13.0, if i == at { STRONG } else { MEDIUM }, t.text)))
+                        if i == at { icon(mut v, "on", CHECK, 12.0, t.text) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn alert(s: App, mut v: ui.View<Msg>, t: Tones, a: Ask) {
+    let side = if s.mode() == .Bot { s.first_black } else if s.game is .Some(g) { g.black_to_move() } else { false }
+    let (title, text, yes) = match a {
+        .Draw => ("Agree to a draw?", "Both players have to want this.", "Agree")
+        .Resign => ("Resign?", "${s.label(side)} ${if s.mode() == .Bot { "give" } else { "gives" }} up, and ${s.label(!side)} wins.", "Resign")
+        .Leave => ("Leave this game?", if s.is_solo() { "Its moves will be gone. Copy the game first to keep them." } else { "It won't count in the score." }, "Leave")
+    }
+    let shade = v.style(ui.Style { bg: .Some(t.shade), overlay: true, fade_enter: true, fade_exit: true })
+    v.col("alert", ui.Box { style: shade, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let st = v.style(ui.Style { radius: 20.0, bg: .Some(t.sheet), border: .Some(t.line), border_w: 1.0, pad: ui.Insets.all(20.0), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: if s.light { 0.2 } else { 0.55 } })
+        v.col("card", ui.Box { style: st, w: .Fixed { pt: 360.0 }, gap: 6.0 }) { mut v =>
+            v.text("title", title, v.style(ink(15.0, STRONG, t.text)))
+            v.text("text", text, v.style(ui.Style { font: ui.Font { size_pt: 13.0, face: TEXT, line_height: 19.0 }, color: .Some(t.soft) }))
+            v.row("buttons", ui.Box { gap: 8.0, justify: .End, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                pill(mut v, t, "no", "", "Cancel", .Plain, .Hug, .Back)
+                pill(mut v, t, "yes", "", yes, if a == .Draw { .Main } else { .Danger }, .Hug, .Yes)
+            }
+        }
+    }
+}

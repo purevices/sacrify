@@ -19,6 +19,13 @@ fn redraw(mut w: ui.Scene<Msg>, s: App) {
 fn down(mut w: ui.Scene<Msg>, mut s: App, x: f32, y: f32) { w.input_with(mut s, ui.Input.Move { x, y }, draw, on); w.input_with(mut s, ui.Input.Down { x, y }, draw, on); redraw(mut w, s) }
 fn up(mut w: ui.Scene<Msg>, mut s: App, x: f32, y: f32) { w.input_with(mut s, ui.Input.Move { x, y }, draw, on); w.input_with(mut s, ui.Input.Up { x, y }, draw, on); redraw(mut w, s) }
 
+/// The way to something in the panel beside the board.
+fn pane(rest: [str]) -> Vec<str> {
+    let path: Vec<str> = ["root", "page", "body", "main", "pane"]
+    for r in rest { path.push(r.clone()) }
+    path
+}
+
 fn click(mut w: ui.Scene<Msg>, mut s: App, path: [str]) {
     let r = at(w, path)
     assert r.w > 0.0
@@ -27,7 +34,7 @@ fn click(mut w: ui.Scene<Msg>, mut s: App, path: [str]) {
 }
 
 fn middle(w: ui.Scene<Msg>, s: App, name: str) -> (f32, f32) {
-    let r = at(w, ["root", "page", "table", "middle", "board"])
+    let r = at(w, ["root", "page", "body", "main", "table", "board_side", "middle", "board"])
     let b = std.bytes.of_str(name)
     let (x, y) = place(s, (b[1] - 49) * 8 + b[0] - 97)
     (r.x + (x + 0.5) * r.w / 8.0, r.y + (y + 0.5) * r.h / 8.0)
@@ -50,11 +57,11 @@ fn sans(s: App) -> str {
 
 fn start(mut w: ui.Scene<Msg>, mut s: App) {
     redraw(mut w, s)
-    click(mut w, mut s, ["root", "page", "pane", "start"])
+    click(mut w, mut s, pane(["foot", "start"]))
 }
 
 test "clicks and drags move the men, and only when it's their turn" {
-    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 820.0)
     let s = App { who: 0 }
     start(mut w, mut s)
     assert sans(s) == ""
@@ -74,7 +81,7 @@ test "clicks and drags move the men, and only when it's their turn" {
 }
 
 test "a pawn that gets across asks what to become" {
-    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 820.0)
     let s = App { plan: .Solo }
     start(mut w, mut s)
     for m in ["a2a4", "b7b5", "a4b5", "a7a6", "b5a6", "c8b7", "a6b7", "h7h6"] { pull(mut w, mut s, m[0..2], m[2..4]) }
@@ -88,24 +95,24 @@ test "a pawn that gets across asks what to become" {
 }
 
 test "alone, going back and playing something else branches off" {
-    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 820.0)
     let s = App { plan: .Solo }
     start(mut w, mut s)
     pull(mut w, mut s, "e2", "e4"); pull(mut w, mut s, "e7", "e5"); pull(mut w, mut s, "g1", "f3")
-    click(mut w, mut s, ["root", "page", "pane", "tray", "prev"])
-    click(mut w, mut s, ["root", "page", "pane", "tray", "prev"])
+    click(mut w, mut s, pane(["seek", "tray", "prev"]))
+    click(mut w, mut s, pane(["seek", "tray", "prev"]))
     assert s.ply == 1
     pull(mut w, mut s, "c7", "c5")
     assert sans(s) == "e4 c5"
 }
 
 test "resigning asks first, and the score and colors follow into the rematch" {
-    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 820.0)
     let s = App { who: 0 }
     start(mut w, mut s)
     pull(mut w, mut s, "e2", "e4")
     assert !s.may_help()
-    click(mut w, mut s, ["root", "page", "pane", "actions", "b", "resign"])
+    click(mut w, mut s, pane(["actions", "b", "resign"]))
     assert s.ask == .Some(.Resign) && !s.over()
     // The alert fades in first.
     w.input_with(mut s, ui.Input.Tick { now_ns: 1_000_000_000 }, draw, on)
@@ -116,7 +123,7 @@ test "resigning asks first, and the score and colors follow into the rematch" {
     assert s.first_score == 2
     assert s.second_score == 0
     assert s.may_help()
-    click(mut w, mut s, ["root", "page", "pane", "actions", "again"])
+    click(mut w, mut s, pane(["actions", "again"]))
     assert !s.over() && s.first_black && s.name(false) == "Player 2" && s.first_score == 2
 }
 
@@ -139,11 +146,13 @@ test "a game comes back the way it was left, and paused" {
 }
 
 test "against a bot, only your own men move, and taking back returns to your turn" {
-    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 820.0)
     let s = App { plan: .Bot, who: 0 }
     start(mut w, mut s)
     pull(mut w, mut s, "e2", "e4")
     assert s.bot_to_move() && !s.can_move()
+    // The window says "You", and the copied game has the name.
+    assert s.label(false) == "You" && s.name(false) == "Player 1" && s.label(true) == s.bot_name()
     pull(mut w, mut s, "e7", "e5")
     assert sans(s) == "e4"
     s.bot_plays("c7c5")
@@ -159,6 +168,31 @@ test "against a bot, only your own men move, and taking back returns to your tur
     assert sans(t) == "d4"
     t.bot_plays("nonsense")
     assert t.bot_lost
+}
+
+test "a bot that isn't there yet is downloaded first" {
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 820.0)
+    let s = App { plan: .Bot, fetch: .Missing, hint_style: 1 }
+    redraw(mut w, s)
+    assert s.missing() && !s.styled() && at(w, pane(["foot", "start"])).w == 0.0
+    click(mut w, mut s, pane(["foot", "get"]))
+    assert s.fetch is .Coming { .. }
+    s.fetched("got 50000000 200000000")
+    assert engine_note(s) == "Getting the bots · 50 of 200 MB"
+    s.fetched("failed The disk is full.")
+    assert s.fetch is .Failed(_)
+    redraw(mut w, s)
+    // Trying again, and stopping it.
+    click(mut w, mut s, pane(["foot", "get"]))
+    assert s.fetch is .Coming { .. }
+    click(mut w, mut s, pane(["foot", "get"]))
+    assert s.fetch is .Missing
+    s.fetched("done")
+    assert !s.missing() && s.styled()
+    start(mut w, mut s)
+    assert !(s.game is .None)
+    // One Stockfish comes with the app.
+    assert !App { plan: .Bot, bot: 2, fetch: .Missing }.missing()
 }
 
 test "resigning against a bot is always your own loss" {
@@ -197,23 +231,106 @@ test "the hunter's remarks mark its brilliant moves and yours, and they are kept
 }
 
 test "the options for the best moves change what is shown" {
-    let w = ui.Scene.open<Msg>(1024, 1180.0, 800.0)
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 820.0)
     let s = App { plan: .Solo, engine: true }
     start(mut w, mut s)
     s.lines = [arena.Line { score: 30, moves: ["e2e4"] }, arena.Line { score: 20, moves: ["d2d4"] }, arena.Line { score: -200, moves: ["g2g4"] }]
     s.weigh()
     assert s.tips.len() == 3 && s.tips[0].grade == .Best && s.tips[2].grade == .Bad
-    click(mut w, mut s, ["root", "page", "pane", "best", "head", "tune"])
+    click(mut w, mut s, pane(["best", "head", "tune"]))
     assert s.tuning
-    click(mut w, mut s, ["root", "page", "pane", "best", "style"])
+    click(mut w, mut s, pane(["best", "tuning", "style", "pick"]))
     assert s.sheet == .Some(.HintStyle)
+    // The list opens where it was pressed.
+    assert s.anchor == at(w, pane(["best", "tuning", "style", "pick"]))
     s.update(.Pick(1), false)
     assert s.hint_style == 1 && s.sheet is .None && s.tips.is_empty()
     s.picks = ["g2g4", "e2e4"]
     s.weigh()
     assert s.tips.len() == 2 && s.tips[0].grade == .Bad && s.tips[1].grade == .Best
-    s.update(.HintCount(false), false); s.update(.HintCount(false), false); s.update(.HintCount(false), false)
+    s.update(.HintCount(1), false)
     assert s.hint_count == 1 && s.tips.len() == 1
+}
+
+test "the list on the left starts other games, and asks before it drops one" {
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 820.0)
+    let s = App { who: 0 }
+    redraw(mut w, s)
+    let list: [str; 4] = ["root", "page", "body", "list"]
+    let bot = ui.Id.root().child(list[0]).child(list[1]).child(list[2]).child(list[3]).child("bots").index(1)
+    let r = w.rect_of(bot) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    down(mut w, mut s, r.x + 40.0, r.y + 20.0); up(mut w, mut s, r.x + 40.0, r.y + 20.0)
+    assert s.plan == .Bot && s.bot == 1 && s.game is .None
+    s.update(.Start, false)
+    // Nothing is lost yet, so it goes at once.
+    s.update(.Plan(.Friend), false)
+    assert s.plan == .Friend && s.game is .None && s.ask is .None
+    s.update(.Start, false)
+    if s.pos().read("e2e4") is .Some(m) { s.commit(m, false) }
+    s.update(.Against(3), false)
+    assert s.ask == .Some(.Leave) && sans(s) == "e4"
+    s.update(.Back, false)
+    assert s.ask is .None && s.then is .None && s.mode() == .Friend
+    s.update(.Against(3), false)
+    s.update(.Yes, false)
+    assert s.game is .None && s.plan == .Bot && s.bot == 3 && s.ask is .None
+}
+
+test "a slider sets the rating, and the score against the bot starts over" {
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 820.0)
+    let s = App { plan: .Bot, you_score: 3 }
+    redraw(mut w, s)
+    let r = at(w, pane(["form", "elo", "slider"]))
+    assert r.w > 0.0
+    // Right of the end is still the end.
+    down(mut w, mut s, r.x + r.w / 2.0, r.y + 12.0)
+    assert s.bot_elo > 1700 && s.bot_elo < 2300 && s.you_score == 0
+    up(mut w, mut s, r.x + r.w + 300.0, r.y + 12.0)
+    assert s.bot_elo == 0
+    down(mut w, mut s, r.x + 2.0, r.y + 12.0); up(mut w, mut s, r.x + 2.0, r.y + 12.0)
+    assert s.bot_elo == 400
+}
+
+test "a replay shows the whole game and stops at its end" {
+    let s = App { plan: .Solo }
+    s.update(.Start, false)
+    for m in ["e2e4", "d7d5", "e4d5"] { if s.pos().read(m) is .Some(x) { s.commit(x, false) } }
+    s.cue = .None
+    s.update(.Replay, false)
+    assert s.ply == 0 && !(s.replay is .None)
+    let seen: Vec<u64> = []
+    let captures: u64 = 0
+    for i in 1..80u64 {
+        let _ = s.tick(i * 100)
+        if seen.is_empty() || seen[seen.len() - 1] != s.ply { seen.push(s.ply) }
+        if s.cue == .Some(.Capture) { captures += 1 }
+        s.cue = .None
+    }
+    assert seen == [0u64, 1, 2, 3] && s.replay is .None && captures == 1
+    // Looking around by hand ends it.
+    s.update(.Go(1), false)
+    s.update(.Replay, false)
+    s.update(.Step(1), false)
+    assert s.ply == 2 && s.replay is .None
+}
+
+test "the wave shows how each move left White, and nothing where that isn't known" {
+    let s = App { plan: .Solo, engine: true }
+    s.update(.Start, false)
+    for m in ["f2f3", "e7e5", "g2g4", "d8h4"] { if s.pos().read(m) is .Some(x) { s.commit(x, false) } }
+    // The end of a game needs no engine, and the position on the board is already being looked at.
+    s.update(.Go(1), false)
+    assert s.blank() == .Some(0) && s.share_at(4) == .Some(0.0)
+    s.learn(0, 0.5); s.learn(2, 0.4); s.learn(3, 0.2)
+    assert s.blank() is .None
+    assert s.share_between(2.5) == .Some(0.3) && s.share_between(0.5) == .Some(0.5) && s.share_at(1) is .None
+    s.update(.Go(2), false)
+    if s.pos().read("e2e4") is .Some(x) { s.commit(x, false) }
+    assert s.share_at(2) == .Some(0.4) && s.share_at(3) is .None && s.share_at(4) is .None
+    // With the best moves switched off, it keeps quiet too.
+    s.update(.Hints, false)
+    assert s.share_at(2) is .None && s.blank() is .None
 }
 
 test "a game saved before there were bots still opens" {

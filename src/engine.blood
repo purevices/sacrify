@@ -8,8 +8,7 @@ const MOST_LINES: u64 = 256
 pub struct Line { depth: u64 = 0, score: i64 = 0, mate: bool = false, moves: Vec<str> = [] }
 
 pub linear struct Engine {
-    child: std.sys.IoChild
-    heard: std.bytes.Bytes
+    talk: Talk
     /// The position to think about, as `position ...`. Empty for none.
     want: str = ""
     /// The only moves to think about, with spaces between them. Empty for all of them.
@@ -27,27 +26,18 @@ pub linear struct Engine {
     best: str = ""
     /// The last remark it made beside its lines.
     note: str = ""
-    gone: bool = false
 }
 
 /// Starts the program. `setup` holds the options that never change.
 pub fn Engine.open(command: Vec<str>, setup: str) -> Engine needs { std.sys.Process } fails { std.sys.IoError } {
-    let child = std.sys.spawn_io(std.sys.argv_command(command), std.sys.SpawnOptions {
-        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
-    })?
-    let e = Engine { child: move child, heard: std.bytes.Bytes.new() }
-    e.say("uci\n$setup")
+    let e = Engine { talk: Talk.open(command)? }
+    e.talk.say("uci\n$setup")
     move e
 }
 
 pub fn Engine.drop(move e: Engine) needs { std.sys.Process } {
-    let Engine { child, .. } = move e
-    std.sys.IoChild.abort(move child)
-}
-
-fn Engine.say(mut e: Engine, text: str) {
-    let sent = try e.child.write_all(std.bytes.of_str(text))
-    if sent.is_err() { e.gone = true }
+    let Engine { talk, .. } = move e
+    Talk.drop(move talk)
 }
 
 /// Chooses what to think about, with which options and for how long. An empty position lets the engine rest.
@@ -64,34 +54,24 @@ pub fn Engine.look_among(mut e: Engine, position: str, black: bool, tune: str, t
     e.lines = []
     e.best = ""
     e.note = ""
-    if e.busy { if !e.stale { e.stale = true; e.say("stop\n") } } else { e.begin() }
+    if e.busy { if !e.stale { e.stale = true; e.talk.say("stop\n") } } else { e.begin() }
 }
 
 fn Engine.begin(mut e: Engine) {
     e.stale = false
     if e.want.is_empty() { return }
-    if e.tuned != e.tune { e.tuned = e.tune.clone(); e.say(e.tune) }
+    if e.tuned != e.tune { e.tuned = e.tune.clone(); e.talk.say(e.tune) }
     e.busy = true
-    e.say("${e.want}\ngo movetime ${e.think_ms}${if e.only.is_empty() { "" } else { " searchmoves ${e.only}" }}\n")
+    e.talk.say("${e.want}\ngo movetime ${e.think_ms}${if e.only.is_empty() { "" } else { " searchmoves ${e.only}" }}\n")
 }
 
 /// Takes in what the engine said, without waiting. Says whether there is something new to show.
 pub fn Engine.listen(mut e: Engine) -> bool {
-    if e.gone { return false }
+    if e.talk.gone { return false }
+    let all = e.talk.hear()
+    if e.talk.gone { e.lines = []; return true }
     let fresh = false
-    while true {
-        let n: Option<u64> = try e.child.read_stdout_within(mut e.heard, 0)
-        let .Some(n) = n else { break }
-        if n == 0 { e.gone = true; e.lines = []; return true }
-        if e.heard.len() > 1_000_000 { break }
-    }
-    let text = std.text.from_utf8_lossy(e.heard)
-    let from: u64 = 0
-    loop {
-        let end: Option<u64> = try text.find_from("\n", from)
-        let .Some(end) = end else { break }
-        let said = text[from..end].trim()
-        from = end + 1
+    for said in all {
         if said.starts_with("bestmove") {
             e.busy = false
             if e.stale { e.begin() } else {
@@ -107,11 +87,6 @@ pub fn Engine.listen(mut e: Engine) -> bool {
                 fresh = true
             }
         }
-    }
-    if from > 0 {
-        let rest = text[from..].clone()
-        e.heard.clear()
-        e.heard.push_str(rest)
     }
     fresh
 }
@@ -165,4 +140,10 @@ pub fn Line.share(l: Line) -> f32 {
     let x = l.score.to_f64() * 0.00368208
     let p = 1.0 / (1.0 + std.f64.exp(0.0 - x))
     std.num.clamp(p.to_f32(), 0.03, 0.97)
+}
+
+/// White's share once there are no moves left: all of it, nothing, or half for a draw.
+pub fn verdict(p: arena.chess.Pos) -> Option<f32> {
+    if !p.legal().is_empty() { return .None }
+    .Some(if !p.in_check() { 0.5 } else if p.black { 1.0 } else { 0.0 })
 }

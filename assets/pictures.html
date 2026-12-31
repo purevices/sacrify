@@ -1,0 +1,63 @@
+<!-- The picture at the top of the README, and those in the installer. make.js fills in the men and takes the pictures. -->
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: Inter; font-weight: 400; src: url(fonts/Inter-Regular.ttf) }
+  @font-face { font-family: Inter; font-weight: 700; src: url(fonts/Inter-Bold.ttf) }
+  @font-face { font-family: Geist; font-weight: 600; src: url(fonts/GeistMono-SemiBold.ttf) }
+  * { box-sizing: border-box; margin: 0 }
+  body { overflow: hidden; font-family: Inter; color: #EDEDEF }
+  section { position: absolute; inset: 0 auto auto 0; overflow: hidden; display: none }
+  section:target { display: block }
+  .board { position: absolute; display: grid; --side: 100px; grid-auto-rows: var(--side) }
+  .board div { position: relative; width: var(--side); height: var(--side); background: #71717B }
+  .board .light { background: #CDCDD3 }
+  .board .lit { background: #C9B26C }
+  .board canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+  .board b { position: absolute; z-index: 1; right: -.55em; top: -.55em; width: 1.85em; height: 1.85em; border-radius: 50%; background: #1BACA6; color: #FFF; font: 700 calc(var(--side) * .24)/1.85em Inter; text-align: center; box-shadow: 0 2px 8px #0006 }
+
+  #banner { width: 1280px; height: 400px; background: radial-gradient(700px 460px at 180px 190px, #1C1C20, #0A0A0B) }
+  #banner .board { left: 780px; top: 0; height: 400px; padding-top: 34px; overflow: hidden; mask-image: linear-gradient(90deg, #0000, #000 130px) }
+  #banner .logo { position: absolute; left: 84px; top: 106px; width: 188px }
+  #banner div.words { position: absolute; left: 322px; top: 96px }
+  h1 { font: 700 78px/1 Inter; letter-spacing: -.035em }
+  p { margin-top: 18px; font-size: 22px; line-height: 32px; color: #A1A1AA }
+  ul { margin-top: 24px; padding: 0; display: flex; gap: 10px; list-style: none }
+  li { padding: 0 15px; border: 1px solid #35353B; border-radius: 17px; font: 600 14px/32px Geist }
+  li:first-child { background: #FAFAFA; border-color: #FAFAFA; color: #0A0A0B }
+
+  #dialog { width: 986px; height: 624px; background: linear-gradient(90deg, #0A0A0B 328px, #F0F0F0 0) }
+  #dialog .board { --side: 82px; left: 0; top: 214px }
+  #dialog .logo { position: absolute; left: 116px; top: 56px; width: 96px }
+
+  #strip { width: 986px; height: 116px; background: #FFF }
+  #strip .logo { position: absolute; left: 882px; top: 22px; width: 72px }
+</style>
+<section id="banner">
+  <div class="board" data-files="abcde" data-ranks="8765"></div>
+  <img class="logo" src="icon.svg">
+  <div class="words">
+    <h1>Sacrify</h1>
+    <p>Chess with a friend, or against nine bots.<br>One of them only wants brilliant moves.</p>
+    <ul><li>9 bots</li><li>Built in Blood</li><li>Windows 10 / 11</li></ul>
+  </div>
+</section>
+<section id="dialog"><div class="board" data-files="bcde" data-ranks="87654"></div><img class="logo" src="icon.svg"></section>
+<section id="strip"><img class="logo" src="icon.svg"></section>
+<script>
+  // Morphy's queen sacrifice at the Paris Opera, 1858. White is 0 to 5 and Black 6 to 11: pawn, knight, bishop, rook, queen, king.
+  const men = { b8: 4, e8: 11, a7: 6, d7: 7, e6: 10, e5: 6, e4: 0 }, size = 160
+  const all = Uint8ClampedArray.from(atob('PIECES'), c => c.charCodeAt(0))
+  for (const board of document.querySelectorAll('.board')) {
+    const files = board.dataset.files
+    board.style.gridTemplateColumns = `repeat(${files.length}, var(--side))`
+    for (const rank of board.dataset.ranks) for (const file of files) {
+      const name = file + rank, cell = board.appendChild(document.createElement('div'))
+      cell.className = name === 'b8' ? 'lit' : (file.charCodeAt() + +rank) % 2 ? 'light' : ''
+      if (name === 'b8') cell.innerHTML = '<b>!!</b>'
+      if (!(name in men)) continue
+      const c = cell.appendChild(document.createElement('canvas')); c.width = c.height = size
+      c.getContext('2d').putImageData(new ImageData(all.slice(men[name] * size * size * 4, (men[name] + 1) * size * size * 4), size), 0, 0)
+    }
+  }
+</script>

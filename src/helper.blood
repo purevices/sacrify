@@ -2,69 +2,40 @@
 namespace arena.hunter
 
 pub linear struct Helper {
-    child: std.sys.IoChild
-    heard: std.bytes.Bytes
+    talk: arena.Talk
     /// The questions it still has to answer, the oldest first.
     jobs: Vec<u64> = []
     /// What it has said about the oldest one so far.
     said: Vec<str> = []
-    gone: bool = false
 }
 
 pub fn Helper.open(command: Vec<str>, setup: str) -> Helper needs { std.sys.Process } fails { std.sys.IoError } {
-    let child = std.sys.spawn_io(std.sys.argv_command(command), std.sys.SpawnOptions {
-        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
-    })?
-    let h = Helper { child: move child, heard: std.bytes.Bytes.new() }
-    h.say("uci\n$setup")
+    let h = Helper { talk: arena.Talk.open(command)? }
+    h.talk.say("uci\n$setup")
     move h
 }
 
 pub fn Helper.drop(move h: Helper) needs { std.sys.Process } {
-    let Helper { child, .. } = move h
-    std.sys.IoChild.abort(move child)
-}
-
-fn Helper.say(mut h: Helper, text: str) {
-    let sent = try h.child.write_all(std.bytes.of_str(text))
-    if sent.is_err() { h.gone = true }
+    let Helper { talk, .. } = move h
+    arena.Talk.drop(move talk)
 }
 
 /// Hands it a question, which has to end in a `go` of some kind.
 pub fn Helper.ask(mut h: Helper, job: u64, question: str) {
     h.jobs.push(job)
-    h.say(question)
+    h.talk.say(question)
 }
 
 /// Takes in what it said, without waiting. Gives back the questions it has finished, each with everything it said.
 pub fn Helper.listen(mut h: Helper) -> Vec<(u64, Vec<str>)> {
     let out: Vec<(u64, Vec<str>)> = []
-    let fresh = false
-    while !h.gone {
-        let n: Option<u64> = try h.child.read_stdout_within(mut h.heard, 0)
-        let .Some(n) = n else { break }
-        if n == 0 { h.gone = true }
-        fresh = true
-    }
-    if !fresh { return out }
-    let text = std.text.from_utf8_lossy(h.heard)
-    let from: u64 = 0
-    loop {
-        let end: Option<u64> = try text.find_from("\n", from)
-        let .Some(end) = end else { break }
-        let line = text[from..end].trim()
-        from = end + 1
+    for line in h.talk.hear() {
         if h.jobs.is_empty() { continue }
         if line.starts_with("bestmove") {
             out.push((h.jobs[0], h.said.clone()))
             h.jobs = h.jobs[1..].to_vec()
             h.said = []
         } else if line.starts_with("info ") { h.said.push(line.clone()) }
-    }
-    if from > 0 {
-        let rest = text[from..].clone()
-        h.heard.clear()
-        h.heard.push_str(rest)
     }
     out
 }

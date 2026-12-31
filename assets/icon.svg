@@ -1,4 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#4f46e5"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">C</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2A2A2E"/>
+      <stop offset="0.55" stop-color="#111113"/>
+      <stop offset="1" stop-color="#08080A"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.47" r="0.42">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.35" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.02"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="232" fill="url(#tile)"/>
+  <rect width="1024" height="1024" rx="232" fill="url(#glow)"/>
+  <rect x="3" y="3" width="1018" height="1018" rx="229" fill="none" stroke="url(#edge)" stroke-width="6"/>
+  <!-- A knight whose mane is an exclamation mark. -->
+  <g id="mark" transform="translate(-26 2)">
+    <g fill="#FFFFFF" fill-opacity="0.32">
+      <path d="M596.3 158.1L629.6 168.5L660.9 182L689.9 198.3L716.6 217.4L740.9 239L762.7 262.8L782.1 288.8L799.1 316.6L813.7 346.1L826.1 377.1L836.3 409.6L844.3 443.4L850.3 478.4L854.2 514.6L856.1 551.8L856 590A30 30 0 0 1 796 590L794 555L790.3 521.5L784.8 489.4L777.7 459L768.8 430.4L758.4 403.6L746.4 378.7L732.9 355.9L718 335.2L701.8 316.6L684.3 300.2L665.4 285.9L645.2 273.7L623.6 263.6L600.5 255.7L575.7 249.9A47 47 0 0 1 596.3 158.1Z"/>
+      <circle cx="826" cy="774" r="50"/>
+    </g>
+    <g fill="#FAFAFA" stroke="#FAFAFA" stroke-linecap="round" stroke-linejoin="round">
+      <path stroke-width="40" d="M390 652C388 586 424 548 478 500C446 520 420 526 396 532C378 538 366 550 354 566C334 594 296 594 274 566L246 530C232 512 232 494 242 474C268 424 296 386 322 350C344 320 368 304 400 294L430 214C436 200 450 200 460 212L506 284C626 316 690 430 690 584V652Z"/>
+      <path stroke-width="92" d="M360 774H690"/>
+    </g>
+  </g>
 </svg>

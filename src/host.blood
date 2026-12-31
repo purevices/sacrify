@@ -3,16 +3,16 @@ namespace arena.app
 
 extern service Win {
     fn play(@ptr wave: [u8], module: u64, flags: u32) -> i32 = "PlaySoundA"
-    fn own_file(module: u64, @ptr mut out: [u8], n: u32) -> u32 = "GetModuleFileNameA"
+    fn own_file(module: u64, @ptr mut out: [u16], n: u32) -> u32 = "GetModuleFileNameW"
 }
 
 /// The folder the app is in, with a slash at the end.
 fn own_folder() -> str needs { Win } {
-    let room: Vec<u8> = Vec.filled(2048, 0)
+    let room: Vec<u16> = Vec.filled(2048, 0)
     let n = Win.own_file(0, mut room.items.slice_mut(0, 2048), 2048).to_u64()
     let end: u64 = 0
     for i in 0..n { if room[i] == 92 { end = i + 1 } }
-    std.text.from_utf8_lossy(room.view_of()[0..end])
+    std.utf16.utf16_to_utf8_lossy(room.view_of()[0..end])
 }
 
 @derive(Copy, Eq) pub enum Cue { Move, Capture, Check, Low, End, Brilliant }
@@ -85,6 +85,7 @@ pub struct Kept {
     time: u64
     who: u64
     auto_flip: bool
+    light: bool = false
     sound: bool
     hints: bool
     playing: bool
@@ -101,16 +102,18 @@ pub struct Kept {
     why: str
 }
 
-fn kept_path() -> str needs { std.sys.Env } { "${std.sys.Env.var("APPDATA") ?? "."}\\ChessArena" }
+fn kept_path(name: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("APPDATA") ?? "."}\\$name" }
 
 fn read_kept() -> Option<Kept> needs { std.sys.Env, std.sys.Fs } {
-    let text: Option<str> = try std.sys.Fs.read_text("${kept_path()}\\game.json")
+    let text: Option<str> = try std.sys.Fs.read_text("${kept_path(NAME)}\\game.json")
+    // The app had another name at first, and its game and scores are still there.
+    if text is .None { text = try std.sys.Fs.read_text("${kept_path("ChessArena")}\\game.json") }
     let .Some(text) = text else { return .None }
     let k: Option<Kept> = try std.json.decode<Kept>(text)
     k
 }
 
 fn write_kept(k: Kept) needs { std.sys.Env, std.sys.Fs } {
-    let _ = try std.sys.Fs.make_dir_all(kept_path())
-    let _ = try std.sys.Fs.write_atomic("${kept_path()}\\game.json", std.bytes.of_str(std.json.encode(k)))
+    let _ = try std.sys.Fs.make_dir_all(kept_path(NAME))
+    let _ = try std.sys.Fs.write_atomic("${kept_path(NAME)}\\game.json", std.bytes.of_str(std.json.encode(k)))
 }

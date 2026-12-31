@@ -74,25 +74,23 @@ fn Desk.put(mut d: Desk, group: u64, moves: str, depth: u64) -> u64 {
     d.jobs.len() - 1
 }
 
-fn script(home: str, name: str) -> Vec<str> { ["$home\\node.exe", "--permission", "--allow-fs-read=$home", "$home\\$name"] }
-
 const SCOUT_SETUP: str = "setoption name Threads value 1\nsetoption name Hash value 16\n"
 
 /// Stockfish lies beside the `bots` folder.
 fn scout_command(home: str) -> Vec<str> { ["$home\\..\\stockfish.exe"] }
 
 pub fn Pack.open(home: str, team: Team) -> Pack needs { std.sys.Process } fails { std.sys.IoError } {
-    let komodo = arena.Engine.open(script(home, "komodo.js"), "")?
+    let komodo = arena.Engine.open(arena.script(home, "komodo.js"), "")?
     errdefer { arena.Engine.drop(move komodo) }
     let maias: Vec<Helper> = Vec.new_linear<Helper>()
     errdefer { Vec.drain_with(move maias) { move h => Helper.drop(move h) } }
-    for _ in 0..team.maias { maias.push_linear(Helper.open(script(home, "maia.js"), "")?) }
+    for _ in 0..team.maias { maias.push_linear(Helper.open(arena.script(home, "maia.js"), "")?) }
     let scouts: Vec<Helper> = Vec.new_linear<Helper>()
     errdefer { Vec.drain_with(move scouts) { move h => Helper.drop(move h) } }
     for _ in 0..team.scouts { scouts.push_linear(Helper.open(scout_command(home), SCOUT_SETUP)?) }
     let referees: Vec<Referee> = Vec.new_linear<Referee>()
     errdefer { Vec.drain_with(move referees) { move r => Referee.drop(move r) } }
-    for _ in 0..team.referees { referees.push_linear(Referee.open(script(home, "torch.js"))?) }
+    for _ in 0..team.referees { referees.push_linear(Referee.open(arena.script(home, "torch.js"))?) }
     Pack { komodo: move komodo, maias: move maias, scouts: move scouts, referees: move referees, radar: Net.read(LEARNED), home: home.clone() }
 }
 
@@ -110,22 +108,22 @@ fn Pack.mend(mut p: Pack) needs { std.sys.Process } {
     p.komodo.listen()
     for k in 0..p.maias.len() { let _ = p.maias[k].listen() }
     for k in 0..p.scouts.len() { let _ = p.scouts[k].listen() }
-    if p.komodo.gone {
-        let again: Option<arena.Engine> = try arena.Engine.open(script(p.home, "komodo.js"), "")
+    if p.komodo.talk.gone {
+        let again: Option<arena.Engine> = try arena.Engine.open(arena.script(p.home, "komodo.js"), "")
         if move again is .Some(e) {
             std.mem.swap(mut p.komodo, mut e)
             arena.Engine.drop(move e)
         }
     }
     for k in 0..p.maias.len() {
-        if !p.maias[k].gone { continue }
-        let again: Option<Helper> = try Helper.open(script(p.home, "maia.js"), "")
+        if !p.maias[k].talk.gone { continue }
+        let again: Option<Helper> = try Helper.open(arena.script(p.home, "maia.js"), "")
         let .Some(h) = move again else { continue }
         std.mem.swap(mut p.maias[k], mut h)
         Helper.drop(move h)
     }
     for k in 0..p.scouts.len() {
-        if !p.scouts[k].gone { continue }
+        if !p.scouts[k].talk.gone { continue }
         let again: Option<Helper> = try Helper.open(scout_command(p.home), SCOUT_SETUP)
         let .Some(h) = move again else { continue }
         std.mem.swap(mut p.scouts[k], mut h)
@@ -149,10 +147,10 @@ fn Pack.serve(mut p: Pack, mut d: Desk, open: bool) -> bool needs { std.sys.Proc
                 d.answers[job] = on_last(all, d.base, d.jobs[job].moves)
             }
         }
-        if p.referees[k].gone {
+        if p.referees[k].talk.gone {
             // Somebody else has to answer its question.
             if p.referees[k].job is .Some(job) { if job < d.taken.len() { d.taken[job] = false } }
-            let again: Option<Referee> = try Referee.open(script(p.home, "torch.js"))
+            let again: Option<Referee> = try Referee.open(arena.script(p.home, "torch.js"))
             let .Some(r) = move again else { continue }
             std.mem.swap(mut p.referees[k], mut r)
             Referee.drop(move r)
@@ -188,7 +186,7 @@ pub fn Pack.warm(mut p: Pack, halt: std.sync.Atomic<bool>) needs { std.sys.Clock
     for i in 0..p.referees.len() { let _ = desk.put(i, "e2e4", 6) }
     p.komodo.look_at("position startpos", false, arena.komodo_options(0, 0, 1), 1)
     p.finish(mut desk, until, halt)
-    while p.komodo.best.is_empty() && !p.komodo.gone && on(until, halt) { p.komodo.listen(); std.sys.Clock.sleep(std.time.millis(1)) }
+    while p.komodo.best.is_empty() && !p.komodo.talk.gone && on(until, halt) { p.komodo.listen(); std.sys.Clock.sleep(std.time.millis(1)) }
     // The scouts and Maias have answered once they know the replies to 1. e4.
     let here = arena.chess.Pos.start()
     let desk = Desk { base: start.clone() }
@@ -208,7 +206,7 @@ pub fn Pack.replies(mut p: Pack, at: arena.chess.Pos, human: u64, until: u64) ->
     p.turn += 1
     let out: Vec<(str, f64)> = []
     p.maias[0].ask(p.turn * ROOM, maia_question(at, human))
-    while out.is_empty() && !p.maias[0].gone && now() < until {
+    while out.is_empty() && !p.maias[0].talk.gone && now() < until {
         for (job, said) in p.maias[0].listen() { if job == p.turn * ROOM { out = read_replies(said) } }
         std.sys.Clock.sleep(std.time.millis(1))
     }
@@ -247,12 +245,12 @@ fn Pack.think(mut p: Pack, mut plan: Plan, moves: u64, mut desk: Desk, recent: s
         let busy = false
         for k in 0..p.maias.len() {
             for (job, said) in p.maias[k].listen() { if job >= base { plan.hear(job - base, read_replies(said)) } }
-            while p.maias[k].jobs.len() < 2 && plan.asked < plan.asking.len() && !p.maias[k].gone {
+            while p.maias[k].jobs.len() < 2 && plan.asked < plan.asking.len() && !p.maias[k].talk.gone {
                 let i = plan.asking[plan.asked]
                 plan.asked += 1
                 p.maias[k].ask(base + i, maia_question(plan.ideas[i].after, human))
             }
-            if !p.maias[k].jobs.is_empty() && !p.maias[k].gone { busy = true }
+            if !p.maias[k].jobs.is_empty() && !p.maias[k].talk.gone { busy = true }
         }
         for k in 0..p.scouts.len() {
             for (job, said) in p.scouts[k].listen() {
@@ -265,13 +263,13 @@ fn Pack.think(mut p: Pack, mut plan: Plan, moves: u64, mut desk: Desk, recent: s
                 // Only what can be reached next turn is worth a referee's time.
                 if plan.near(s) && plan.spots[s].shine > 0.01 { checked[s] = true; checks.push((desk.put(plan.spots[s].idea + 1, "$recent ${plan.spots[s].line}", DEPTH - 2), s)) }
             }
-            while p.scouts[k].jobs.len() < 3 && plan.scouted < plan.scouting.len() && !p.scouts[k].gone {
+            while p.scouts[k].jobs.len() < 3 && plan.scouted < plan.scouting.len() && !p.scouts[k].talk.gone {
                 let (s, wide) = plan.scouting[plan.scouted]
                 plan.scouted += 1
                 let (lines, depth) = if wide { WIDE_LOOK } else if plan.near(s) { NEAR_LOOK } else { FAR_LOOK }
                 p.scouts[k].ask(base + s * 2 + if wide { 1 } else { 0 }, "setoption name MultiPV value $lines\nposition fen ${plan.spots[s].at.fen()}\ngo depth $depth\n")
             }
-            if !p.scouts[k].jobs.is_empty() && !p.scouts[k].gone { busy = true }
+            if !p.scouts[k].jobs.is_empty() && !p.scouts[k].talk.gone { busy = true }
         }
         // A referee with nothing to do looks for what the scouts have missed.
         if desk.waiting() == 0 {
@@ -323,7 +321,7 @@ pub fn Pack.decide(mut p: Pack, line: Vec<arena.chess.Pos>, moves: Vec<str>, hum
     let position = "position startpos${if moves.is_empty() { "" } else { " moves $played" }}"
     p.komodo.look_at(position, here.black, arena.komodo_options(0, 0, wide), think_ms / 8)
     let first = desk.put(0, recent, DEPTH + 2)
-    while p.komodo.best.is_empty() && !p.komodo.gone && on(end, halt) {
+    while p.komodo.best.is_empty() && !p.komodo.talk.gone && on(end, halt) {
         p.komodo.listen()
         p.serve(mut desk, true)
         std.sys.Clock.sleep(std.time.millis(1))
@@ -396,7 +394,7 @@ pub fn Pack.decide(mut p: Pack, line: Vec<arena.chess.Pos>, moves: Vec<str>, hum
     let plan = Plan.new(here, ply, taste)
     for c in paths { plan.consider(0, c.uci, c.chance) }
     p.think(mut plan, paths.len(), mut desk, recent, human, end, halt)
-    while p.komodo.best.is_empty() && !p.komodo.gone && on(end, halt) { p.komodo.listen(); std.sys.Clock.sleep(std.time.millis(1)) }
+    while p.komodo.best.is_empty() && !p.komodo.talk.gone && on(end, halt) { p.komodo.listen(); std.sys.Clock.sleep(std.time.millis(1)) }
     p.komodo.listen()
     for l in p.komodo.lines {
         if l.moves.is_empty() { continue }

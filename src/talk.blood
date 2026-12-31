@@ -1,0 +1,58 @@
+/// Programs that run beside the app and are spoken to line by line.
+namespace arena
+
+pub linear struct Talk {
+    child: std.sys.IoChild
+    heard: std.bytes.Bytes
+    /// It has ended, or doesn't listen anymore.
+    gone: bool = false
+}
+
+pub fn Talk.open(command: Vec<str>) -> Talk needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(std.sys.argv_command(command), std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
+    })?
+    Talk { child: move child, heard: std.bytes.Bytes.new() }
+}
+
+pub fn Talk.drop(move t: Talk) needs { std.sys.Process } {
+    let Talk { child, .. } = move t
+    std.sys.IoChild.abort(move child)
+}
+
+pub fn Talk.say(mut t: Talk, text: str) {
+    let sent = try t.child.write_all(std.bytes.of_str(text))
+    if sent.is_err() { t.gone = true }
+}
+
+/// The lines it has said since the last time, without waiting for more.
+pub fn Talk.hear(mut t: Talk) -> Vec<str> {
+    let out: Vec<str> = []
+    let fresh = false
+    while !t.gone {
+        let n: Option<u64> = try t.child.read_stdout_within(mut t.heard, 0)
+        let .Some(n) = n else { break }
+        if n == 0 { t.gone = true }
+        fresh = true
+        // The rest waits until next time, so that a talkative one can't hold up everything else.
+        if t.heard.len() > 1_000_000 { break }
+    }
+    if !fresh { return out }
+    let text = std.text.from_utf8_lossy(t.heard)
+    let from: u64 = 0
+    loop {
+        let end: Option<u64> = try text.find_from("\n", from)
+        let .Some(end) = end else { break }
+        out.push(text[from..end].trim().clone())
+        from = end + 1
+    }
+    if from > 0 {
+        let rest = text[from..].clone()
+        t.heard.clear()
+        t.heard.push_str(rest)
+    }
+    out
+}
+
+/// How to run a script from the `bots` folder. They come from someone else, so they may only read their own folder.
+pub fn script(bots: str, name: str) -> Vec<str> { ["$bots\\..\\node.exe", "--permission", "--allow-fs-read=$bots", "$bots\\$name"] }

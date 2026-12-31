@@ -42,10 +42,8 @@ test "grades by what a move gives away, not by its place" {
     assert black[0].grade == .Best && black[1].grade == .Bad
 }
 
-test "ratings go up to full strength and down to the lowest" {
-    assert next_elo(3400, true, 400, 3400) == 0 && next_elo(0, true, 400, 3400) == 0
-    assert next_elo(0, false, 600, 2600) == 2600 && next_elo(600, false, 600, 2600) == 600
-    assert next_elo(1200, true, 400, 3400) == 1400
+test "ratings go up in steps, and to full strength after the last one" {
+    assert elo_at(0, 400, 3400) == 400 && elo_at(8, 400, 3400) == 1200 && elo_at(30, 400, 3400) == 3400 && elo_at(31, 400, 3400) == 0
 }
 
 /// Runs the real bots, when they are there. Each has to answer a real position with a legal move.
@@ -81,7 +79,7 @@ fn hunted(moves: str) -> (str, str) needs { std.sys.Process, std.sys.Clock } {
     e.look_at("position startpos moves $moves", false, b.options(0, 1400), 4000)
     for _i in 0..1500u64 {
         let _ = e.listen()
-        if !e.best.is_empty() || e.gone { break }
+        if !e.best.is_empty() || e.talk.gone { break }
         std.sys.Clock.sleep(std.time.millis(10))
     }
     let said = (e.best.clone(), e.note.clone())

@@ -72,15 +72,17 @@ Every version played Maia 1500 with alternating colours. After each match, the r
 | Hunter, one turn ahead | 1.5 | 15 | 0.73 (0.15) | 67% | won all |
 | Hunter, one turn ahead | 4 | 24 | 0.67 (0.14) | 54% | won all |
 | Hunter, first version two turns ahead | 4 | 11 | 0.73 (0.19) | 64% | won all |
-| **Hunter, finished** | 4 | 24 | **1.25 (0.27)** | 63% | won all |
+| Hunter, finished, first match | 4 | 24 | 1.25 (0.27) | 63% | won all |
+| Hunter, finished, second match | 4 | 15 | 1.07 (0.25) | 73% | won all |
+| **Hunter, finished, both matches** | 4 | 39 | **1.18 (0.19)** | 67% | won all |
 
-More thinking time does nothing for plain Komodo. It was offered 36 brilliants in its 124 games and played 32 of them. The finished hunter was offered 28 in 24 games and played 27. Its accuracy, as the referee counts it, was 82 instead of 98.
+More thinking time does nothing for plain Komodo. It was offered 36 brilliants in its 124 games and played 32 of them. The finished hunter was offered 46 in 39 games and played 45. Its accuracy, as the referee counts it, was 83 instead of 98. Between its two matches only its recovery from a crashed helper changed. Reviewing the same 39 games once more gave 47 brilliants instead of 46.
 
 The match of the first version two turns ahead was stopped after 11 games to make room for the better version. Three games ran at the same time, with 2 referees, 3 Maias and 4 scouts each, so the bot looked at about 400 positions a move instead of the 1,000 to 1,600 it manages alone.
 
-Do its hopes come true? Where it saw a chance of 25 to 50% for the next turn, it said 35% on average and a brilliant came in 38% of 24 cases. Above 50%, it said 65% and one came in 71% of 21 cases. Below 1%, one came in 0.3% of 716 cases. For the turns after that, it is still too modest: where it said 18%, one came in 35% of 278 cases.
+Do its hopes come true? Where it saw a chance of 25 to 50% for the next turn, it said 34% on average and a brilliant came in 33% of 42 cases. Above 50%, it said 67% and one came in 73% of 37 cases. Below 1%, one came in 0.3% of 1,220 cases. For the turns after that, it is still too modest: in the first match, where it said 18%, one came in 35% of 278 cases.
 
-It pays less than 0.02 of its winning chance per turn on average. 26 of the 30 brilliants it recognised had been given a chance of at least 10% the turn before.
+It pays less than 0.02 of its winning chance per turn on average. 43 of the 49 brilliants it recognised had been given a chance of at least 10% the turn before.
 
 ## What didn't help
 All with the version that thought one turn ahead, 1.5 seconds a move, 15 games each, so the differences are rough:

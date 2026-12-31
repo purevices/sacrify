@@ -46,7 +46,7 @@ fn spots(source: str, out: str, every: u64, from: u64, most: u64) needs { std.sy
 fn answer(mut e: arena.Engine, line: str, black: bool, tune: str, ms: u64) -> str needs { std.sys.Clock } {
     e.look_at(line, black, tune, ms)
     let end = std.sys.Clock.now() + 60_000_000_000
-    while e.best.is_empty() && !e.gone && std.sys.Clock.now() < end {
+    while e.best.is_empty() && !e.talk.gone && std.sys.Clock.now() < end {
         e.listen()
         if e.best.is_empty() { std.sys.Clock.sleep(std.time.millis(1)) }
     }
@@ -172,7 +172,7 @@ fn farm(home: str, out: str, seconds: u64, seed: u64, steered: bool) needs { std
 /// Lets a referee review whole games. Each line gets the game and, after `|`, one word for each position:
 /// the score for White, the score of the second best move, and `!` if the best move is a brilliant.
 fn label(home: str, source: str, out: str, depth: u64, from: u64, step: u64, seconds: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
-    let command: Vec<str> = ["$home\\node.exe", "--permission", "--allow-fs-read=$home", "$home\\torch.js"]
+    let command = arena.script(home, "torch.js")
     let r = arena.hunter.Referee.open(command)?
     defer { arena.hunter.Referee.drop(move r) }
     let done = ""
@@ -182,7 +182,7 @@ fn label(home: str, source: str, out: str, depth: u64, from: u64, step: u64, sec
     let i = from
     while i < games.len() && std.sys.Clock.now() < end {
         // One that fell silent or left is replaced.
-        if r.gone || r.job.is_some() {
+        if r.talk.gone || r.job.is_some() {
             let fresh = arena.hunter.Referee.open(command)?
             std.mem.swap(mut r, mut fresh)
             arena.hunter.Referee.drop(move fresh)
@@ -194,7 +194,7 @@ fn label(home: str, source: str, out: str, depth: u64, from: u64, step: u64, sec
         r.base = ""
         r.ask(i, arena.chess.Pos.start().fen(), std.text.join(words[3..].to_vec(), " "), 3400, depth)
         let patience = std.sys.Clock.now() + 60_000_000_000
-        while !r.gone && std.sys.Clock.now() < patience {
+        while !r.talk.gone && std.sys.Clock.now() < patience {
             if r.listen() is .Some((_, all)) {
                 if all.len() == words.len() - 2 {
                     done.push(games[i - step])

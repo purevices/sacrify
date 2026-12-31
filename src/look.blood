@@ -1,717 +1,264 @@
-/// How the app looks: panes of glass over a soft wallpaper, in the manner of iOS.
+/// The look it shares with Better Download Manager and Pianofy: cards with hairline borders on near-black, pills,
+/// white for the one thing that matters most, and color only where it says something.
 namespace arena.app
 
-const STRIP: f32 = 64.0
-const EDGE: f32 = 20.0
-const SIDE: f32 = 344.0
-/// The bar for the engine's verdict, and the room beside it.
-const BAR: f32 = 10.0
-const GAP: f32 = 10.0
-/// The room around a man, as a share of its square.
-const INSET: f32 = 0.05
+const NAME: str = "Sacrify"
 
-fn hex(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
-fn white(a: f32) -> ui.Color { hex(0xFFFFFF, a) }
-fn blue() -> ui.Color { hex(0x0A84FF, 1.0) }
-fn red() -> ui.Color { hex(0xFF453A, 1.0) }
+// Inter for words, Geist Mono for numbers, and the icons that come with Windows. Each file has its own slot.
+const TEXT: u8 = 16
+const MEDIUM: u8 = 17
+const STRONG: u8 = 18
+const HEAVY: u8 = 19
+const MONO: u8 = 20
+const MONO_STRONG: u8 = 21
+const ICONS: u8 = 22
+/// The font that has chess men.
+const MEN: u8 = 23
+const FONT_FILES: [str; 6] = ["Inter-Regular", "Inter-Medium", "Inter-SemiBold", "Inter-Bold", "GeistMono-Regular", "GeistMono-SemiBold"]
 
-/// Blue is the best move, green is almost as good, yellow is a bit worse and red is a real mistake.
-fn grade_color(g: arena.Grade) -> ui.Color { match g { .Best => blue(), .Good => hex(0x30D158, 1.0), .Fair => hex(0xFFC400, 1.0), .Bad => red() } }
-fn grade_ink(g: arena.Grade) -> ui.Color { if g == .Best || g == .Bad { white(1.0) } else { hex(0x0B1420, 1.0) } }
+const PEOPLE: str = "\u{E716}"
+const ROBOT: str = "\u{E99A}"
+const SWAP: str = "\u{E8AB}"
+const TURN: str = "\u{E8CB}"
+const SYNC: str = "\u{E895}"
+const COPY: str = "\u{E8C8}"
+const CHECK: str = "\u{E73E}"
+const PLUS: str = "\u{E710}"
+const LOUD: str = "\u{E767}"
+const MUTE: str = "\u{E74F}"
+const SUN: str = "\u{E706}"
+const MOON: str = "\u{E708}"
+const GEAR: str = "\u{E713}"
+const DOWN: str = "\u{E70D}"
+const FIRST: str = "\u{E892}"
+const LAST: str = "\u{E893}"
+const LEFT: str = "\u{E76B}"
+const RIGHT: str = "\u{E76C}"
+const PLAY: str = "\u{E768}"
+const PAUSE: str = "\u{E769}"
+const UNDO: str = "\u{E7A7}"
+const FLAG: str = "\u{E7C1}"
+const GET: str = "\u{E896}"
 
-/// The color of a brilliant move, as on Chess.com.
-fn teal() -> ui.Color { hex(0x1BACA6, 1.0) }
+fn font_set(folder: str) -> ui.app.FontSet needs { std.sys.Env, std.sys.Fs } {
+    let set = ui.app.FontSet.new()
+    for i in 0..FONT_FILES.len() { set.add(TEXT + i.to_u8(), "${folder}art\\fonts\\${FONT_FILES[i]}.ttf") }
+    // Windows 11 has the newer set of icons. Both use the same numbers.
+    let there = "${std.sys.Env.var("WINDIR") ?? "C:\\Windows"}\\Fonts\\SegoeIcons.ttf"
+    let new: Option<bool> = try std.sys.Fs.exists(there)
+    set.add(ICONS, if new ?? false { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" })
+    set.add(MEN, "Segoe UI Symbol")
+    move set
+}
 
-fn font(size_pt: f32, face: u8) -> ui.Font { ui.Font { size_pt, face } }
-fn ink(size_pt: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: font(size_pt, face), color: .Some(color) } }
+/// Every color there is, for the dark look or the light one.
+struct Tones {
+    base: ui.Color
+    card: ui.Color
+    /// Under the pointer.
+    wash: ui.Color
+    /// Tiles and tracks, and one step up the row that is chosen.
+    raised: ui.Color
+    lifted: ui.Color
+    /// What is left of a slider or of the game.
+    high: ui.Color
+    /// Lines between things, and around them.
+    faint: ui.Color
+    line: ui.Color
+    text: ui.Color
+    soft: ui.Color
+    dim: ui.Color
+    /// The one thing that matters most, and the words on it.
+    main: ui.Color
+    main_over: ui.Color
+    on_main: ui.Color
+    /// Where something is written into.
+    inset: ui.Color
+    /// Lists and questions on top of everything, and what lies between them and the rest.
+    sheet: ui.Color
+    shade: ui.Color
+    danger: ui.Color
+    danger_text: ui.Color
+    danger_soft: ui.Color
+    light_square: ui.Color
+    dark_square: ui.Color
+    /// What the squares of the last move and of the picked man turn towards.
+    lit: ui.Color
+}
 
-fn glass(radius: f32) -> ui.Style {
-    ui.Style {
-        radius, squircle: true, bg: .Some(hex(0x101A28, 0.46)), glass: .Surface, border: .Some(white(0.22)), border_w: 1.0
-        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25
+fn tones(light: bool) -> Tones {
+    if light {
+        return Tones {
+            base: hex(0xF3F3F5, 1.0), card: hex(0xFFFFFF, 1.0), wash: hex(0xF4F4F6, 1.0), raised: hex(0xEFEFF2, 1.0), lifted: hex(0xEAEAED, 1.0), high: hex(0xD0D0D6, 1.0)
+            faint: hex(0xE7E7E9, 1.0), line: hex(0xD8D8DB, 1.0), text: hex(0x141416, 1.0), soft: hex(0x434348, 1.0), dim: hex(0x686872, 1.0)
+            main: hex(0x151517, 1.0), main_over: hex(0x2B2B2E, 1.0), on_main: hex(0xFFFFFF, 1.0), inset: hex(0xF8F8F9, 1.0), sheet: hex(0xFCFCFD, 1.0), shade: hex(0x28282C, 0.32)
+            danger: hex(0xBA2E38, 1.0), danger_text: hex(0xAB202C, 1.0), danger_soft: hex(0xF9ECED, 1.0), light_square: hex(0xF1F1F4, 1.0), dark_square: hex(0xA4A4AF, 1.0), lit: hex(0xEBCF6B, 1.0)
+        }
+    }
+    Tones {
+        base: hex(0x0A0A0B, 1.0), card: hex(0x111113, 1.0), wash: hex(0x1B1B1E, 1.0), raised: hex(0x18181B, 1.0), lifted: hex(0x1F1F23, 1.0), high: hex(0x35353B, 1.0)
+        faint: hex(0x1F1F22, 1.0), line: hex(0x2A2A2E, 1.0), text: hex(0xEDEDEF, 1.0), soft: hex(0xA1A1AA, 1.0), dim: hex(0x7E7E88, 1.0)
+        main: hex(0xFAFAFA, 1.0), main_over: hex(0xFFFFFF, 1.0), on_main: hex(0x0A0A0B, 1.0), inset: hex(0x0B0B0C, 1.0), sheet: hex(0x17171A, 1.0), shade: hex(0x050506, 0.68)
+        danger: hex(0xE5484D, 1.0), danger_text: hex(0xFF8F8F, 1.0), danger_soft: hex(0x2A181A, 1.0), light_square: hex(0xCDCDD3, 1.0), dark_square: hex(0x71717B, 1.0), lit: hex(0xEBD27E, 1.0)
     }
 }
 
-fn fixed(w: f32, h: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } } }
+fn hex(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+
+/// Blue is the best move, green is almost as good, yellow is a bit worse and red is a real mistake.
+fn grade_color(g: arena.Grade) -> ui.Color { match g { .Best => hex(0x2F80FF, 1.0), .Good => hex(0x2FB865, 1.0), .Fair => hex(0xF5B72E, 1.0), .Bad => hex(0xE5484D, 1.0) } }
+fn grade_ink(g: arena.Grade) -> ui.Color { if g == .Best || g == .Bad { hex(0xFFFFFF, 1.0) } else { hex(0x0A0A0B, 1.0) } }
+
+/// The color of a brilliant move, as on Chess.com, and the same for words.
+fn teal() -> ui.Color { hex(0x1BACA6, 1.0) }
+fn teal_text(light: bool) -> ui.Color { if light { hex(0x0C7C77, 1.0) } else { hex(0x4FD8D1, 1.0) } }
+
+fn ink(size_pt: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font { size_pt, face }, color: .Some(color) } }
+fn right(st: ui.Style) -> ui.Style { ui.Style { text_align: .Some(.Right), ..st } }
+
+fn card(t: Tones) -> ui.Style { ui.Style { radius: 14.0, bg: .Some(t.card), border: .Some(t.line), border_w: 1.0, clip_children: true } }
+
+fn hairline(mut v: ui.View<Msg>, t: Tones, key: str) { v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(t.faint) }), h: .Fixed { pt: 1.0 } }) }
+
+fn icon(mut v: ui.View<Msg>, key: str, glyph: str, size: f32, color: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed { pt: size + 2.0 }, h: .Fixed { pt: size + 2.0 }, align: .Center, justify: .Center }) { mut v => v.text("g", glyph, v.style(ink(size, ICONS, color))) }
+}
 
 @derive(Copy, Eq) enum Kind { Plain, Main, Danger, Off }
 
-fn pill(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, w: ui.Sizing, h: f32, move msg: Msg) {
-    let (bg, over, color) = match kind {
-        .Plain => (white(0.13), white(0.21), white(0.96))
-        .Main => (blue(), hex(0x3C9DFF, 1.0), white(1.0))
-        .Danger => (hex(0xFF453A, 0.22), hex(0xFF453A, 0.34), hex(0xFF8A82, 1.0))
-        .Off => (white(0.06), white(0.06), white(0.32))
+/// A pill with a hairline around it, or a white one for what matters most.
+fn pill(mut v: ui.View<Msg>, t: Tones, key: str, glyph: str, label: str, kind: Kind, w: ui.Sizing, move msg: Msg) {
+    let (bg, over, edge, color) = match kind {
+        .Main => (t.main, t.main_over, t.main, t.on_main)
+        .Danger => (t.danger_soft, ui.Color.mix_srgb(t.danger_soft, t.danger, 0.18), ui.Color.mix_srgb(t.card, t.danger, 0.34), t.danger_text)
+        .Off => (ui.Color.clear(), ui.Color.clear(), t.line, t.text)
+        .Plain => (ui.Color.clear(), t.wash, t.line, t.text)
     }
-    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(over), animate: true })
-    v.row(key, ui.Box { style: st, w, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v =>
+    let st = v.style(ui.Style {
+        corners: .Capsule, bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(if kind == .Main { ui.Color.mix_srgb(t.main, t.card, 0.18) } else { over }), border: .Some(edge), border_w: 1.0
+        opacity: if kind == .Off { 0.38 } else { 1.0 }, pad: ui.Insets.xy(14.0, 0.0), animate: true
+    })
+    v.row(key, ui.Box { style: st, w, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
         v.describe_label(label)
         if kind != .Off { v.on_click(move msg) }
-        v.text("label", label, v.style(ink(15.0, ui.FACE_SEMIBOLD, color)))
+        if !glyph.is_empty() { icon(mut v, "icon", glyph, 13.0, color) }
+        v.text("label", label, v.style(ink(13.0, STRONG, color)))
     }
-}
-
-/// A few words in a capsule. Text on its own has no background.
-fn badge(mut v: ui.View<Msg>, key: str, text: str, w: f32, h: f32, bg: ui.Color, words: ui.Style) {
-    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(bg) })
-    v.row(key, ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v => v.text("text", text, v.style(words)) }
 }
 
 /// Answers whether the pointer is on it.
-fn icon_button(mut v: ui.View<Msg>, key: str, symbol: str, label: str, on: bool, live: bool, move msg: Msg) -> bool {
+fn icon_button(mut v: ui.View<Msg>, t: Tones, key: str, glyph: str, label: str, live: bool, move msg: Msg) -> bool {
     let over = false
-    let st = v.style(ui.Style {
-        corners: .Circle, bg: .Some(if on { blue() } else { white(0.0) }), hover_bg: .Some(if on { hex(0x3C9DFF, 1.0) } else { white(0.14) })
-        pressed_bg: .Some(white(0.24))
-    })
-    v.row(key, ui.Box { style: st, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }) { mut v =>
+    let st = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()), hover_bg: .Some(if live { t.lifted } else { ui.Color.clear() }), pressed_bg: .Some(if live { t.high } else { ui.Color.clear() }), opacity: if live { 1.0 } else { 0.35 } })
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
         if live { v.on_click(move msg) }
         v.describe_label(label)
         over = v.hovered() == v.scope_id()
-        v.system_symbol("icon", symbol, 20.0, 16.0, 1, .Color { color: white(if live { 0.95 } else { 0.3 }) })
+        icon(mut v, "icon", glyph, 15.0, if over && live { t.text } else { t.soft })
     }
     over
 }
 
-/// One choice out of a few, in a track like iOS has.
-fn choice(mut v: ui.View<Msg>, key: str, labels: [str], at: u64, w: f32, pick: |u64| -> Msg) {
+/// One choice out of a few. The chosen one is white, and slides to its place.
+fn choice(mut v: ui.View<Msg>, t: Tones, key: str, labels: [str], at: u64, w: f32, face: u8, pick: |u64| -> Msg) {
     let each = (w - 6.0) / labels.len().to_f32()
-    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0x000000, 0.28)), pad: ui.Insets.all(3.0) })
-    v.stack(key, ui.Box { style: track, w: .Fixed { pt: w }, h: .Fixed { pt: 40.0 } }) { mut v =>
+    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(t.raised), border: .Some(t.faint), border_w: 1.0, pad: ui.Insets.all(3.0) })
+    v.stack(key, ui.Box { style: track, w: .Fixed { pt: w }, h: .Fixed { pt: 34.0 } }) { mut v =>
         let x = v.spring("thumb", at.to_f32() * each, motion.MORPH)
         v.row("under", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            let thumb = v.style(ui.Style { corners: .Capsule, bg: .Some(white(0.24)), shadow_blur: 6.0, shadow_dy: 1.0, shadow_alpha: 0.25 })
-            v.rect("thumb", ui.Box { style: thumb, w: .Fixed { pt: each }, h: .Fill })
+            v.rect("thumb", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(t.main) }), w: .Fixed { pt: each }, h: .Fill })
         }
         v.row("labels", ui.Box { h: .Fill }) { mut v =>
             for i in 0..labels.len() {
-                let st = v.style(ui.Style {
-                    corners: .Capsule, bg: .Some(white(0.0)), hover_bg: .Some(white(if i == at { 0.0 } else { 0.06 })), text_align: .Some(.Center)
-                    font: font(14.0, if i == at { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), color: .Some(white(if i == at { 1.0 } else { 0.7 }))
-                })
-                v.button_box("c$i", labels[i], .Fixed { pt: each }, .Fill, st, pick(i))
-            }
-        }
-    }
-}
-
-fn draw(s: App, mut v: ui.View<Msg>) {
-    let (w, h) = (v.width(), v.height())
-    let across = w - EDGE * 3.0 - SIDE - BAR - GAP
-    let down = h - EDGE * 2.0 - STRIP * 2.0
-    let side = std.f32.floor(std.num.max(std.num.min(across, down), 160.0) / 8.0) * 8.0
-    let root = v.style(ui.Style { bg: .Some(hex(0x0B1A2E, 1.0)) })
-    v.stack("root", ui.Box { style: root, w: .Fill, h: .Fill }) { mut v =>
-        if !s.wall.is_none() { v.image("wall", ui.Size { w, h }, s.wall); v.decorative() }
-        v.row("page", ui.Box { h: .Fill, gap: EDGE, justify: .Center, align: .Center, pad: ui.Insets.all(EDGE) }) { mut v =>
-            v.col("table", ui.Box { w: .Fixed { pt: side + BAR + GAP }, h: .Hug }) { mut v =>
-                strip(s, mut v, "above", !s.flipped)
-                v.row("middle", ui.Box { h: .Fixed { pt: side }, gap: GAP }) { mut v =>
-                    bar(s, mut v, side)
-                    board(s, mut v, side)
-                }
-                strip(s, mut v, "below", s.flipped)
-            }
-            let pane = v.style(glass(30.0).with_pad_all(20.0))
-            v.col("pane", ui.Box { style: pane, w: .Fixed { pt: SIDE }, h: .Fixed { pt: side + STRIP * 2.0 }, gap: 14.0 }) { mut v =>
-                if s.game is .None { setup(s, mut v) } else { playing(s, mut v, side + STRIP * 2.0 - 40.0) }
-            }
-        }
-        if s.ask is .Some(a) { alert(s, mut v, a) }
-        if s.sheet is .Some(k) { sheet(s, mut v, k) }
-    }
-    if !(s.sheet is .None) { v.key(.Escape, ui.Mods {}, .Back) } else if !(s.game is .None) {
-        v.key(.Left, ui.Mods {}, .Step(-1))
-        v.key(.Right, ui.Mods {}, .Step(1))
-        v.key(.Up, ui.Mods {}, .Go(0))
-        v.key(.Down, ui.Mods {}, .Last)
-        v.key(.Escape, ui.Mods {}, .Back)
-        v.key(.Char { ch: 102 }, ui.Mods {}, .Flip)
-    }
-}
-
-// ---- the board ----
-
-fn man_image(s: App, man: u8) -> ui.ImageId {
-    let i = (arena.chess.kind(man) - 1).to_u64() + if arena.chess.is_black(man) { 6 } else { 0 }
-    if i < s.men.len() { s.men[i] } else { ui.ImageId.none() }
-}
-
-fn place(s: App, sq: u8) -> (f32, f32) {
-    let f = arena.chess.file(sq).to_f32()
-    let r = arena.chess.rank(sq).to_f32()
-    if s.flipped { (7.0 - f, r) } else { (f, 7.0 - r) }
-}
-
-/// Puts an image on the board at a point counted in squares.
-fn put(mut v: ui.View<Msg>, key: str, x: f32, y: f32, size: f32, image: ui.ImageId) {
-    v.row(key, ui.Box { h: .Fill, pad: ui.Insets { left: std.num.max(x, 0.0), top: std.num.max(y, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
-        v.image("i", ui.Size { w: size, h: size }, image)
-    }
-}
-
-fn board(s: App, mut v: ui.View<Msg>, side: f32) {
-    let one = side / 8.0
-    let p = s.pos()
-    let st = v.style(ui.Style { radius: 14.0, clip_children: true, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.35, bg: .Some(hex(0x6F8FA8, 1.0)) })
-    v.stack("board", ui.Box { style: st, w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
-        let targets: Vec<u8> = []
-        if s.picked is .Some(from) { for m in p.legal() { if m.from == from && !targets.contains(m.to) { targets.push(m.to) } } }
-        let last: Option<arena.chess.Move> = if s.ply == 0 { .None } else if s.game is .Some(g) { .Some(g.moves[s.ply - 1]) } else { .None }
-        let checked = p.in_check()
-        v.col("squares", ui.Box.fill()) { mut v =>
-            for row in 0..8u64 {
-                v.row_ix(row, ui.Box { h: .Fixed { pt: one } }) { mut v =>
-                    for col in 0..8u64 {
-                        let sq = (if s.flipped { row * 8 + 7 - col } else { (7 - row) * 8 + col }).to_u8()
-                        let light = (row + col) % 2 == 0
-                        let base = if light { hex(0xE9EEF2, 1.0) } else { hex(0x6F8FA8, 1.0) }
-                        let tint = base
-                        if last is .Some(m) { if m.from == sq || m.to == sq { tint = ui.Color.mix_srgb(base, hex(0xFFD60A, 1.0), 0.42) } }
-                        if s.picked == .Some(sq) { tint = ui.Color.mix_srgb(base, hex(0x0A84FF, 1.0), 0.55) }
-                        let man = p.at(sq)
-                        if checked && arena.chess.kind(man) == arena.chess.KING && arena.chess.is_black(man) == p.black { tint = ui.Color.mix_srgb(base, red(), 0.72) }
-                        let cell = v.style(ui.Style { bg: .Some(tint) })
-                        v.stack_ix(col, ui.Box { style: cell, w: .Fixed { pt: one }, h: .Fixed { pt: one } }) { mut v =>
-                            let faint = if light { hex(0x4F6E86, 1.0) } else { hex(0xEAF0F4, 1.0) }
-                            let small = v.style(ink(11.0, ui.FACE_SEMIBOLD, faint))
-                            if col == 0 { v.row("rank", ui.Box { pad: ui.Insets { left: 5.0, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text("t", "${arena.chess.rank(sq) + 1}", small) } }
-                            if row == 7 {
-                                v.col("file", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: one - 12.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
-                                    v.text("t", arena.chess.square_name(sq)[0..1], small)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        for t in targets {
-            let (x, y) = place(s, t)
-            let takes = p.at(t) != 0
-            let d = if takes { one * 0.92 } else { one * 0.3 }
-            let off = (one - d) / 2.0
-            let dot = v.style(if takes { ui.Style { corners: .Circle, border_w: one * 0.075, border: .Some(hex(0x0A3A66, 0.45)) } } else { ui.Style { corners: .Circle, bg: .Some(hex(0x0A3A66, 0.38)) } })
-            v.row("to$t", ui.Box { h: .Fill, pad: ui.Insets { left: x * one + off, top: y * one + off, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: d }, h: .Fixed { pt: d } })
-            }
-        }
-        let man_size = one * (1.0 - INSET * 2.0)
-        let going: Option<u8> = if s.slide is .Some(d) { .Some(d.to) } else { .None }
-        for i in 0..64u8 {
-            let man = p.at(i)
-            if man == 0 || going == .Some(i) || (s.picked == .Some(i) && !(s.held is .None)) { continue }
-            if s.promoting is .Some((from, _)) { if from == i { continue } }
-            let (x, y) = place(s, i)
-            put(mut v, "m$i", (x + INSET) * one, (y + INSET) * one, man_size, man_image(s, man))
-        }
-        if s.slide is .Some(d) {
-            let (ax, ay) = place(s, d.from)
-            let (bx, by) = place(s, d.to)
-            let t = std.num.clamp((s.now - std.num.min(d.since, s.now)).to_f32() / SLIDE_MS.to_f32(), 0.0, 1.0)
-            // Fast at first, then it settles.
-            let k = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
-            put(mut v, "slide", (ax + (bx - ax) * k + INSET) * one, (ay + (by - ay) * k + INSET) * one, man_size, man_image(s, p.at(d.to)))
-        }
-        if last is .Some(m) { if s.slide is .None && s.shines(s.ply) {
-            // On the corner of the square, but never over the edge of the board.
-            let (x, y) = place(s, m.to)
-            let size = one * 0.42
-            v.row("shine", ui.Box { h: .Fill, pad: ui.Insets { left: std.num.min((x + 1.0) * one - size * 0.62, side - size - 2.0), top: std.num.max(y * one - size * 0.38, 2.0), right: 0.0, bottom: 0.0 } }) { mut v =>
-                let st = v.style(ui.Style { corners: .Circle, bg: .Some(teal()), shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.4 })
-                v.row("mark", ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
-                    v.text("t", "!!", v.style(ink(size * 0.62, ui.FACE_BOLD, white(1.0))))
-                }
-            }
-        } }
-        if s.helping() && s.slide is .None && s.held is .None && s.promoting is .None && !s.bot_to_move() { arrows(s, mut v, side) }
-        if s.picked is .Some(from) { if s.held is .Some((x, y)) {
-            let big = one * 1.16
-            put(mut v, "held", std.num.min(x * side - big / 2.0, side - big / 2.0), std.num.min(y * side - big / 2.0, side - big / 2.0), big, man_image(s, p.at(from)))
-        } }
-        if s.promoting is .Some((_, to)) { promotion(s, mut v, to, one) }
-    }
-    // This belongs to whatever closed last, so it has to come after the whole board.
-    v.on_input { move ev =>
-        let (x, y) = (ev.x / side, ev.y / side)
-        match ev.kind {
-            .Down { button, .. } => if button == .Left { .Send(.Press { x, y }) } else { .Send(.Back) }
-            .Move => if s.held is .None { .Pass } else { .Send(.Drag { x, y }) }
-            .Up { .. } => .Send(.Release { x, y })
-            .Cancel => .Send(.LetGo)
-            .Wheel { dy, .. } => if s.game is .None || dy == 0.0 { .Pass } else { .Send(.Step(if dy > 0.0 { 1 } else { -1 })) }
-            _ => .Pass
-        }
-    }
-}
-
-/// One arrow for each suggested move, numbered in order and colored by how good it really is.
-fn arrows(s: App, mut v: ui.View<Msg>, side: f32) {
-    let one = side / 8.0
-    let p = s.pos()
-    let shafts: Vec<(f32, f32, f32, f32, u64, arena.Grade)> = []
-    let marks: Vec<(f32, f32, u64, arena.Grade)> = []
-    for n in 0..s.tips.len() {
-        if p.read(s.tips[n].line.moves[0]) is .Some(m) {
-            let (ax, ay) = place(s, m.from)
-            let (bx, by) = place(s, m.to)
-            let (dx, dy) = (bx - ax, by - ay)
-            let long = std.f32.sqrt(dx * dx + dy * dy)
-            // The number sits on the shaft behind the tip, further back when another one is there already.
-            let back: f32 = 0.44
-            for _i in 0..4u64 {
-                let (x, y) = (bx - dx / long * back, by - dy / long * back)
-                let taken = false
-                for (mx, my, _, _) in marks { if std.f32.abs(mx - x) + std.f32.abs(my - y) < 0.3 { taken = true } }
-                if !taken || back + 0.34 > long { break }
-                back += 0.34
-            }
-            marks.push((bx - dx / long * back, by - dy / long * back, n, s.tips[n].grade))
-            shafts.push(((ax + 0.5) * one, (ay + 0.5) * one, (bx + 0.5) * one, (by + 0.5) * one, n, s.tips[n].grade))
-        }
-    }
-    v.canvas("arrows", ui.Size { w: side, h: side }) { mut c, _ =>
-        // The first one is drawn last, on top.
-        for i in 0..shafts.len() {
-            let (ax, ay, bx, by, n, grade) = shafts[shafts.len() - 1 - i]
-            let color = grade_color(grade).with_alpha(if n == 0 { 0.95 } else { 0.78 })
-            let width = if n == 0 { one * 0.17 } else { one * 0.11 }
-            let (dx, dy) = (bx - ax, by - ay)
-            let long = std.f32.sqrt(dx * dx + dy * dy)
-            if !(long > 1.0) { continue }
-            let (ux, uy) = (dx / long, dy / long)
-            let head = width * 2.3
-            let (nx, ny) = (bx - ux * head, by - uy * head)
-            let from = one * 0.3
-            c.line(ui.canvas.Pt.new(ax + ux * from, ay + uy * from), ui.canvas.Pt.new(nx, ny), ui.canvas.StrokeStyle { width, ink: color })
-            let half = width * 1.35
-            c.tri_solid(ui.canvas.Pt.new(bx, by), ui.canvas.Pt.new(nx - uy * half, ny + ux * half), ui.canvas.Pt.new(nx + uy * half, ny - ux * half), color, 0)
-        }
-    }
-    v.decorative()
-    let size = std.num.max(one * 0.28, 17.0)
-    for i in 0..marks.len() {
-        let (x, y, n, grade) = marks[marks.len() - 1 - i]
-        v.row("mark$n", ui.Box { h: .Fill, pad: ui.Insets { left: (x + 0.5) * one - size / 2.0, top: (y + 0.5) * one - size / 2.0, right: 0.0, bottom: 0.0 } }) { mut v => mark(mut v, n, grade, size) }
-    }
-}
-
-/// The number of a suggested move, on the board and in the list alike.
-fn mark(mut v: ui.View<Msg>, n: u64, grade: arena.Grade, size: f32) {
-    let st = v.style(ui.Style { corners: .Circle, bg: .Some(grade_color(grade)), border_w: 1.5, border: .Some(white(0.95)) })
-    v.row("mark", ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
-        v.text("n", "${n + 1}", v.style(ink(size * 0.56, ui.FACE_BOLD, grade_ink(grade))))
-    }
-}
-
-fn promotion(s: App, mut v: ui.View<Msg>, to: u8, one: f32) {
-    let (x, y) = place(s, to)
-    let side: u8 = if s.pos().black { arena.chess.BLACK } else { 0 }
-    let top = if y < 4.0 { 0.0 } else { one * 4.0 }
-    v.row("promote", ui.Box { h: .Fill, pad: ui.Insets { left: x * one, top, right: 0.0, bottom: 0.0 } }) { mut v =>
-        let sheet = v.style(ui.Style { radius: 14.0, squircle: true, bg: .Some(hex(0xF4F7FA, 0.98)), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.45, clip_children: true })
-        v.col("sheet", ui.Box { style: sheet, w: .Fixed { pt: one }, h: .Fixed { pt: one * 4.0 } }) { mut v =>
-            for i in 0..4u64 {
-                // The queen is nearest to the pawn.
-                let order: [u8; 4] = [arena.chess.QUEEN, arena.chess.KNIGHT, arena.chess.ROOK, arena.chess.BISHOP]
-                let k = order[if y < 4.0 { i } else { 3 - i }]
-                let cell = v.style(ui.Style { bg: .Some(white(0.0)), hover_bg: .Some(hex(0x0A84FF, 0.3)), pressed_bg: .Some(hex(0x0A84FF, 0.45)) })
-                v.stack_ix(i, ui.Box { style: cell, w: .Fixed { pt: one }, h: .Fixed { pt: one } }) { mut v =>
-                    v.on_click(.Promote(k))
-                    v.image("i", ui.Size { w: one, h: one }, man_image(s, k + side))
+                v.row_ix(i, ui.Box { w: .Fixed { pt: each }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(pick(i))
+                    v.describe_label(labels[i])
+                    v.text("t", labels[i], v.style(ui.Style { inherit_hover: true, hover_color: .Some(if i == at { t.on_main } else { t.text }), ..ink(12.5, face, if i == at { t.on_main } else { t.soft }) }))
                 }
             }
         }
     }
 }
 
-/// How the game stands according to the engine: White's part of the bar grows as White does better.
-fn bar(s: App, mut v: ui.View<Msg>, side: f32) {
-    if !s.helping() { v.spacer("bar", .Fixed { pt: BAR }, .Fill); return }
-    let share: f32 = if s.lines.is_empty() { 0.5 } else { s.lines[0].share() }
-    if s.pos().legal().is_empty() { share = if !s.pos().in_check() { 0.5 } else if s.pos().black { 1.0 } else { 0.0 } }
-    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(hex(0x0A0F16, 0.85)), clip_children: true })
-    v.col("bar", ui.Box { style: track, w: .Fixed { pt: BAR }, h: .Fixed { pt: side }, justify: if s.flipped { .Start } else { .End } }) { mut v =>
-        let part = v.spring("share", share, motion.REFLOW)
-        let fill = v.style(ui.Style { bg: .Some(hex(0xF4F7FA, 1.0)) })
-        v.rect("white", ui.Box { style: fill, h: .Fixed { pt: side * std.num.clamp(part, 0.0, 1.0) } })
-    }
-}
-
-/// A player, what they have taken, and their clock.
-fn strip(s: App, mut v: ui.View<Msg>, key: str, black: bool) {
-    let p = s.pos()
-    let mine = s.is_solo() || s.game is .None
-    v.row(key, ui.Box { h: .Fixed { pt: STRIP }, align: .Center, gap: 12.0, pad: ui.Insets { left: BAR + GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        let face = v.style(ui.Style { corners: .Circle, bg: .Some(if black { hex(0x0A0F16, 0.6) } else { hex(0xF4F7FA, 0.9) }), pad: ui.Insets.all(5.0) })
-        v.stack("face", ui.Box { style: face, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 } }) { mut v =>
-            v.image("king", ui.Size { w: 30.0, h: 30.0 }, man_image(s, arena.chess.KING + if black { 8 } else { 0 }))
-        }
-        v.col("who", ui.Box { gap: 1.0 }) { mut v =>
-            let name = if mine { if black { "Black" } else { "White" } } else { s.name(black) }
-            let shining = if s.game is .Some(g) { g.brilliants(black) } else { 0 }
-            v.row("title", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                v.text("name", name, v.style(ink(17.0, ui.FACE_SEMIBOLD, white(0.98))))
-                if shining > 0 { badge(mut v, "shining", "!! $shining", 44.0, 20.0, teal(), ink(13.0, ui.FACE_BOLD, white(1.0))) }
-            }
-            let left_over: u64 = 0
-            for man in p.men { if man != 0 && arena.chess.is_black(man) != black { left_over += 1 } }
-            if left_over < 16 { v.row("taken", ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
-                let full: [u8; 6] = [8, 2, 2, 2, 1, 1]
-                let worth: [i64; 6] = [1, 3, 3, 5, 9, 0]
-                let lead: i64 = 0
-                for man in p.men { if man != 0 { let n = worth[(arena.chess.kind(man) - 1).to_u64()]; lead += if arena.chess.is_black(man) == black { n } else { 0 - n } } }
-                for k in 1..6u8 {
-                    let left: u8 = 0
-                    let man = k + if black { 0 } else { 8 }
-                    for m in p.men { if m == man { left += 1 } }
-                    let gone = if left < full[(k - 1).to_u64()] { full[(k - 1).to_u64()] - left } else { 0 }
-                    for i in 0..gone { v.stack("t${k}_$i", fixed(13.0, 20.0)) { mut v => v.image("i", ui.Size { w: 20.0, h: 20.0 }, man_image(s, man)) } }
-                }
-                if lead > 0 { v.row("lead", ui.Box { pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text("n", "+$lead", v.style(ink(13.0, ui.FACE_MEDIUM, white(0.7)))) } }
-            } }
-        }
-        let (timed, ms, turn) = if s.game is .Some(g) { (g.base > 0, g.time_left(black, s.now), g.result is .None && g.black_to_move() == black) } else { (s.plan != .Solo && TIMES[s.time].0 > 0, TIMES[s.time].0 * 60_000, false) }
-        if timed {
-            let low = ms < 20_000
-            v.space()
-            let bg = if turn && low { red() } else if turn { hex(0xF4F7FA, 1.0) } else { hex(0x101A28, 0.5) }
-            let words = ink(26.0, ui.FACE_SEMIBOLD, if turn && !low { hex(0x0B1420, 1.0) } else { white(if turn { 1.0 } else { 0.72 }) })
-            badge(mut v, "clock", arena.clock_text(ms), 124.0, 44.0, bg, words)
+/// A line with a knob. `send` gets where the knob should go, from 0 to 1.
+fn slider(mut v: ui.View<Msg>, t: Tones, key: str, label: str, share: f32, steps: u64, w: f32, send: |f32| -> Msg) {
+    let knob: f32 = 14.0
+    let one = 1.0 / std.num.max(steps, 1).to_f32()
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        v.on_click(send(share))
+        v.describe_label(label)
+        v.describe_range(share, 0.0, 1.0, true, true)
+        v.on_drag { ev => if ev.kind is .Start || ev.kind is .Move { .Some(send(std.num.clamp((ev.x - ev.rect.x - knob / 2.0) / (w - knob), 0.0, 1.0))) } else { .None } }
+        v.on_key(.Left, ui.Mods {}, send(std.num.max(share - one, 0.0)))
+        v.on_key(.Right, ui.Mods {}, send(std.num.min(share + one, 1.0)))
+        let x = share * (w - knob)
+        v.row("track", ui.Box { h: .Fill, align: .Center }) { mut v => v.rect("r", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(t.high) }), h: .Fixed { pt: 4.0 } }) }
+        v.row("part", ui.Box { h: .Fill, align: .Center }) { mut v => v.rect("r", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(t.main) }), w: .Fixed { pt: x + knob / 2.0 }, h: .Fixed { pt: 4.0 } }) }
+        v.row("at", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("knob", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(t.main), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.3 }), w: .Fixed { pt: knob }, h: .Fixed { pt: knob } })
         }
     }
 }
 
-// ---- the pane ----
-
-fn setup(s: App, mut v: ui.View<Msg>) {
-    let w = SIDE - 40.0
-    let head = v.style(ink(13.0, ui.FACE_SEMIBOLD, white(0.62)))
-    v.text("title", "New Game", v.style(ink(30.0, ui.FACE_BOLD, white(1.0))))
-    v.describe_heading()
-    let plans: [arena.Mode; 3] = [.Friend, .Bot, .Solo]
-    choice(mut v, "mode", ["Friend", "Bot", "Both sides"], match s.plan { .Friend => 0, .Bot => 1, .Solo => 2 }, w) { i => .Plan(plans[i]) }
-    if s.plan == .Solo {
-        v.text("about", "Move White and Black yourself. The engine shows the best moves on the board as you go, and you can go back and try something else at any point.", v.style(ink(15.0, ui.FACE_REGULAR, white(0.78))))
-    } else if s.plan == .Bot {
-        let b = arena.bots()[s.bot].clone()
-        v.col("bot", ui.Box { style: v.style(group()), h: .Hug }) { mut v =>
-            pick_row(mut v, "who", "Bot", b.name, true, .Open(.Bot))
-            pick_row(mut v, "style", "Personality", if b.styles { arena.STYLES[s.bot_style] } else if b.hunts { "Brilliant" } else { "Komodo only" }, b.styles, .Open(.Style))
-            step_row(mut v, "elo", if b.hunts { "Your Elo" } else { "Elo" }, if b.high == 0 || s.bot_elo == 0 { "Full" } else { "${s.bot_elo}" }, b.high != 0) { up => .BotElo(up) }
-            pick_row(mut v, "book", "Opening book", arena.BOOKS[s.bot_book].0, true, .Open(.Book))
-        }
-        v.text("about", b.about, v.style(ink(13.0, ui.FACE_REGULAR, white(0.62))))
-        times(s, mut v, w, head)
-        v.text("h3", "Who plays White", head)
-        choice(mut v, "white", ["You", "Random", "Bot"], s.who, w) { i => .Who(i) }
-    } else {
-        v.text("h1", "Players", head)
-        let list = v.style(ui.Style { radius: 18.0, squircle: true, bg: .Some(white(0.09)), pad: ui.Insets.xy(6.0, 4.0) })
-        v.col("names", ui.Box { style: list }) { mut v =>
-            let field = v.style(ui.Style { bg: .Some(white(0.0)), pad: ui.Insets.xy(10.0, 8.0), radius: 14.0, color: .Some(white(1.0)), font: font(17.0, ui.FACE_REGULAR) })
-            v.field("first", "First player", s.first, ui.FieldSpec { h: .Fixed { pt: 42.0 }, style: field }) { move t => .Name { second: false, text: move t } }
-            v.row("line", ui.Box { pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.rect("r", ui.Box { style: v.style(ui.Style { bg: .Some(white(0.14)) }), h: .Fixed { pt: 1.0 } })
-            }
-            v.field("second", "Second player", s.second, ui.FieldSpec { h: .Fixed { pt: 42.0 }, style: field }) { move t => .Name { second: true, text: move t } }
-        }
-        times(s, mut v, w, head)
-        v.text("h3", "Who plays White", head)
-        choice(mut v, "who", ["First", "Random", "Second"], s.who, w) { i => .Who(i) }
-    }
-    v.space()
-    pill(mut v, "start", if s.plan == .Solo { "Open Board" } else { "Start Game" }, .Main, .Fill, 50.0, .Start)
-}
-
-fn times(s: App, mut v: ui.View<Msg>, w: f32, head: ui.StyleId) {
-    v.text("h2", "Time each", head)
-    v.col("times", ui.Box { gap: 8.0 }) { mut v =>
-        for row in 0..2u64 {
-            v.row_ix(row, ui.Box { gap: 8.0 }) { mut v =>
-                for i in row * 3..row * 3 + 3 {
-                    let (min, sec) = TIMES[i]
-                    let label = if min == 0 { "No clock" } else if sec > 0 { "$min + $sec" } else { "$min min" }
-                    pill(mut v, "t$i", label, if s.time == i { .Main } else { .Plain }, .Fixed { pt: (w - 16.0) / 3.0 }, 40.0, .Time(i))
-                }
-            }
-        }
-    }
-}
-
-fn group() -> ui.Style { ui.Style { radius: 18.0, squircle: true, bg: .Some(white(0.09)), pad: ui.Insets.xy(6.0, 4.0) } }
-
-/// A setting that opens a list.
-fn pick_row(mut v: ui.View<Msg>, key: str, label: str, value: str, live: bool, move msg: Msg) {
-    let st = v.style(ui.Style { radius: 13.0, squircle: true, bg: .Some(white(0.0)), hover_bg: .Some(white(if live { 0.1 } else { 0.0 })), pad: ui.Insets.xy(10.0, 0.0) })
-    v.row(key, ui.Box { style: st, h: .Fixed { pt: 40.0 }, align: .Center, gap: 6.0 }) { mut v =>
-        if live { v.on_click(move msg) }
+/// Shows what is chosen and opens the list to choose from.
+fn pick(mut v: ui.View<Msg>, t: Tones, key: str, label: str, value: str, w: f32, sheet: Sheet) {
+    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.clear()), hover_bg: .Some(t.wash), pressed_bg: .Some(t.wash), border: .Some(t.line), border_w: 1.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 12.0, bottom: 0.0 } })
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: 34.0 }, align: .Center, gap: 6.0 }) { mut v =>
         v.describe_label("$label: $value")
-        v.text("label", label, v.style(ink(15.0, ui.FACE_REGULAR, white(if live { 0.95 } else { 0.45 }))))
-        v.text_box("value", value, .Fill, .Hug, v.style(ui.Style { text_align: .Some(.Right), ..ink(15.0, ui.FACE_REGULAR, white(if live { 0.7 } else { 0.4 })) }))
-        if live { v.system_symbol("more", "chevron.right", 12.0, 10.0, 1, .Color { color: white(0.5) }) }
+        v.on_click(.Open(sheet, .None))
+        // The list opens under it as soon as it is pressed.
+        v.on_drag { ev => if ev.kind is .Start { .Some(.Open(sheet, .Some(ev.rect))) } else { .None } }
+        v.text_box("value", value, .Fill, .Hug, v.style(ink(13.0, MEDIUM, t.text)))
+        icon(mut v, "more", DOWN, 9.0, t.soft)
     }
 }
 
-/// A setting that goes up and down.
-fn step_row(mut v: ui.View<Msg>, key: str, label: str, value: str, live: bool, go: |bool| -> Msg) {
-    v.row(key, ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 4.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-        v.text_box("label", label, .Fill, .Hug, v.style(ink(15.0, ui.FACE_REGULAR, white(if live { 0.95 } else { 0.45 }))))
-        if live {
-            for i in 0..2u64 {
-                if i == 1 { v.text_box("value", value, .Fixed { pt: 54.0 }, .Hug, v.style(ui.Style { text_align: .Some(.Center), ..ink(15.0, ui.FACE_SEMIBOLD, white(1.0)) })) }
-                let st = v.style(ui.Style { corners: .Circle, bg: .Some(white(0.14)), hover_bg: .Some(white(0.24)), pressed_bg: .Some(white(0.32)) })
-                v.row_ix(i, ui.Box { style: st, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center }) { mut v =>
-                    v.on_click(go(i == 1))
-                    v.describe_label(if i == 1 { "$label up" } else { "$label down" })
-                    v.system_symbol("s", if i == 1 { "plus" } else { "minus" }, 14.0, 12.0, 1, .Color { color: white(0.95) })
-                }
-            }
-        } else {
-            v.text("value", value, v.style(ink(15.0, ui.FACE_REGULAR, white(0.4))))
-            v.spacer("end", .Fixed { pt: 6.0 }, .Fill)
-        }
-    }
-}
-
-/// A list to choose from, over everything else.
-fn sheet(s: App, mut v: ui.View<Msg>, kind: Sheet) {
-    let rows: Vec<str> = []
-    let (title, at) = match kind {
-        .Bot => { for b in arena.bots() { rows.push(b.name.clone()) }; ("Bot", s.bot) }
-        .Style => { for n in arena.STYLES { rows.push(n.clone()) }; ("Personality", s.bot_style) }
-        .Book => { for (n, _) in arena.BOOKS { rows.push(n.clone()) }; ("Opening book", s.bot_book) }
-        .HintStyle => { for n in arena.STYLES { rows.push(n.clone()) }; ("Suggest moves for", s.hint_style) }
-    }
-    let shade = v.style(ui.Style { bg: .Some(hex(0x000000, 0.42)), overlay: true, fade_enter: true })
-    v.col("sheet", ui.Box { style: shade, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        let card = v.style(ui.Style { radius: 32.0, squircle: true, bg: .Some(hex(0x22303F, 1.0)), glass: .Surface, border: .Some(white(0.25)), border_w: 1.0, pad: ui.Insets.all(16.0), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5 })
-        v.col("card", ui.Box { style: card, w: .Fixed { pt: 320.0 }, gap: 10.0 }) { mut v =>
-            v.row("top", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }) { mut v => v.text("title", title, v.style(ink(20.0, ui.FACE_BOLD, white(1.0)))) }
-            v.col("rows", ui.Box {}) { mut v =>
-                for i in 0..rows.len() {
-                    let st = v.style(ui.Style { radius: 13.0, squircle: true, bg: .Some(white(if i == at { 0.1 } else { 0.0 })), hover_bg: .Some(white(0.14)), pad: ui.Insets.xy(10.0, 0.0) })
-                    v.row_ix(i, ui.Box { style: st, h: .Fixed { pt: 42.0 }, align: .Center }) { mut v =>
-                        v.on_click(.Pick(i))
-                        v.describe_label(rows[i])
-                        v.text_box("name", rows[i], .Fill, .Hug, v.style(ink(16.0, if i == at { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, white(1.0))))
-                        if i == at { v.system_symbol("on", "checkmark", 16.0, 14.0, 1, .Color { color: hex(0x4DA6FF, 1.0) }) }
-                    }
-                }
-            }
-            pill(mut v, "no", "Cancel", .Plain, .Fill, 44.0, .Back)
-        }
-    }
-}
-
-fn points(half: u64) -> str { if half % 2 == 0 { "${half / 2}" } else if half == 1 { "½" } else { "${half / 2}½" } }
-
-fn status(s: App) -> (str, str) {
-    let .Some(g) = s.game else { return ("", "") }
-    let solo = g.mode == .Solo
-    if g.result is .Some(r) {
-        if !solo || s.ply == g.moves.len() {
-            let why = "${r.why[0..1].upper()}${r.why[1..]}"
-            return match r.black_won { .Some(b) => ("${if solo { if b { "Black" } else { "White" } } else { s.name(b) }} wins", why), .None => ("Draw", why) }
-        }
-    }
-    if s.paused() { return ("Paused", "The clocks are stopped") }
-    let p = s.pos()
-    let side = if p.black { "Black" } else { "White" }
-    if solo { return ("$side to move", if p.in_check() { "In check" } else if s.ply < g.moves.len() { "Move ${s.ply} of ${g.moves.len()}. Play a move to branch off" } else { "You play both sides" }) }
-    let b = g.black_to_move()
-    if s.bot_to_move() { return (s.name(b), if s.bot_lost { "This bot stopped working" } else if arena.bots()[s.bot].hunts { "Hunting for a brilliant…" } else { "Thinking…" }) }
-    (s.name(b), if g.moves.is_empty() { if g.base > 0 { "Moves first, which starts the clock" } else { "Moves first" } } else if g.now().in_check() { "To move, in check" } else { "To move" })
-}
-
-fn playing(s: App, mut v: ui.View<Msg>, room: f32) {
-    let .Some(g) = s.game else { return }
-    let solo = g.mode == .Solo
-    let bot = g.mode == .Bot
-    let over = s.over()
-    let (title, sub) = status(s)
-    let used: f32 = 62.0 + 14.0
-    v.col("status", ui.Box { h: .Fixed { pt: 62.0 }, gap: 2.0 }) { mut v =>
-        v.text("title", title, v.style(ink(28.0, ui.FACE_BOLD, white(1.0))))
-        v.describe_heading()
-        v.text("sub", sub, v.style(ink(15.0, ui.FACE_REGULAR, white(0.68))))
-    }
-    if !solo {
-        used += 40.0 + 14.0
-        let st = v.style(ui.Style { corners: .Capsule, bg: .Some(white(0.09)), pad: ui.Insets.xy(16.0, 0.0) })
-        v.row("score", ui.Box { style: st, h: .Fixed { pt: 40.0 }, align: .Center }) { mut v =>
-            let name = ink(14.0, ui.FACE_MEDIUM, white(0.85))
-            v.text_box("a", if bot { "You" } else { s.first }, .Fill, .Hug, v.style(name))
-            v.text("n", if bot { "${points(s.you_score)} – ${points(s.bot_score)}" } else { "${points(s.first_score)} – ${points(s.second_score)}" }, v.style(ink(17.0, ui.FACE_BOLD, white(1.0))))
-            v.text_box("b", if bot { s.bot_name() } else { s.second }, .Fill, .Hug, v.style(ui.Style { text_align: .Some(.Right), ..name }))
-        }
-    }
-    let foot: f32 = 48.0 + 14.0 + 16.0 + 14.0 + (if over && !solo { 104.0 } else if solo { 42.0 } else { 92.0 })
-    if s.may_help() { used += best(s, mut v, room - used - foot - 14.0 - 40.0 - 14.0) + 14.0 }
-    moves(s, mut v, g, std.num.max(room - used - foot - 14.0, 40.0))
-    let tip = "The arrow keys step through the moves"
-    let tray = v.style(ui.Style { corners: .Capsule, bg: .Some(white(0.09)), pad: ui.Insets.all(4.0) })
-    v.row("tray", ui.Box { style: tray, h: .Fixed { pt: 48.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
-        let more = s.ply < g.moves.len()
-        if icon_button(mut v, "prev", "chevron.left", "Previous move", false, s.ply > 0, .Step(-1)) { tip = "Previous move" }
-        if icon_button(mut v, "next", "chevron.right", "Next move", false, more, .Step(1)) { tip = "Next move" }
-        if icon_button(mut v, "flip", "arrow.up.and.down", "Turn the board around", false, true, .Flip) { tip = "Turn the board around" }
-        if g.mode == .Friend {
-            let what = if s.auto_flip { "Stop turning the board after each move" } else { "Turn the board after each move" }
-            if icon_button(mut v, "auto", "arrow.triangle.2.circlepath", what, s.auto_flip, true, .AutoFlip) { tip = what }
-        }
-        let what = if s.sound { "Turn sounds off" } else { "Turn sounds on" }
-        if icon_button(mut v, "sound", if s.sound { "speaker.wave.2" } else { "speaker.slash" }, what, false, true, .Sound) { tip = what }
-        if icon_button(mut v, "copy", if s.copied { "checkmark" } else { "doc.on.doc" }, "Copy the game as PGN", false, !g.moves.is_empty(), .Copy) { tip = if s.copied { "Copied" } else { "Copy the game as PGN" } }
-    }
-    v.text_box("tip", tip, .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style { text_align: .Some(.Center), ..ink(13.0, ui.FACE_REGULAR, white(0.6)) }))
-    let half: ui.Sizing = .Fixed { pt: (SIDE - 48.0) / 2.0 }
-    let begun = !g.moves.is_empty()
-    v.col("actions", ui.Box { gap: 8.0 }) { mut v =>
-        if solo {
-            v.row("a", ui.Box { gap: 8.0 }) { mut v =>
-                pill(mut v, "back", "Take Back", if begun { .Plain } else { .Off }, half, 42.0, .Takeback)
-                pill(mut v, "new", "New Game", .Plain, half, 42.0, .New)
-            }
-        } else if over {
-            pill(mut v, "again", "Rematch, Swap Colors", .Main, .Fill, 48.0, .Rematch)
-            pill(mut v, "new", "New Game", .Plain, .Fill, 48.0, .New)
-        } else {
-            v.row("a", ui.Box { gap: 8.0 }) { mut v =>
-                if g.base > 0 { pill(mut v, "pause", if s.paused() { "Resume" } else { "Pause" }, if s.paused() { .Main } else if begun { .Plain } else { .Off }, half, 42.0, .Pause) } else { pill(mut v, "new", "New Game", .Plain, half, 42.0, .New) }
-                pill(mut v, "back", "Take Back", if begun && !s.paused() { .Plain } else { .Off }, half, 42.0, if begun && !s.paused() { .Takeback } else { .Back })
-            }
-            v.row("b", ui.Box { gap: 8.0 }) { mut v =>
-                if begun {
-                    // Without clocks, New Game is already in the row above.
-                    let alone = bot && g.base == 0
-                    if bot && !alone { pill(mut v, "leave", "New Game", .Plain, half, 42.0, .New) } else if !bot { pill(mut v, "draw", "Draw", .Plain, half, 42.0, .Want(.Draw)) }
-                    pill(mut v, "resign", "Resign", .Danger, if alone { .Fill } else { half }, 42.0, .Want(.Resign))
-                } else { pill(mut v, "leave", "Change Setup", .Plain, .Fill, 42.0, .New) }
-            }
-        }
-    }
-}
-
-/// The suggested moves, a switch for them and their options. `most` is the room there is. Says how tall it is.
-fn best(s: App, mut v: ui.View<Msg>, most: f32) -> f32 {
-    let row: f32 = 34.0
-    let fit = std.num.max((std.num.max(most - 52.0, 0.0) / row).to_u64(), 1)
-    let rows = std.num.min(s.hint_count, fit)
-    let tuning = s.tuning && s.engine
-    let tall: f32 = if tuning { 52.0 + 120.0 } else if s.helping() { 52.0 + rows.to_f32() * row } else { 52.0 }
-    let st = v.style(ui.Style { radius: 20.0, squircle: true, bg: .Some(white(0.09)), pad: ui.Insets.xy(8.0, 6.0) })
-    v.col("best", ui.Box { style: st, h: .Fixed { pt: tall } }) { mut v =>
-        v.row("head", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            // With a style or a rating these are no longer the best moves, but what such a player would choose.
-            let who = if s.hint_style == 0 { "" } else { "${arena.STYLES[s.hint_style]} " }
-            let title = if !s.styled() { "Best moves" } else if s.hint_elo == 0 { "${who}moves" } else { "$who${s.hint_elo} Elo" }
-            v.text("t", title, v.style(ink(16.0, ui.FACE_SEMIBOLD, white(1.0))))
-            let note = if !s.engine { "Stockfish not found" } else if s.styled() { "" } else if s.helping() && !s.lines.is_empty() { "Depth ${s.lines[0].depth}" } else { "" }
-            v.text_box("d", note, .Fill, .Hug, v.style(ink(13.0, ui.FACE_REGULAR, white(0.6))))
-            if s.engine {
-                let _ = icon_button(mut v, "tune", if s.tuning { "checkmark" } else { "gear" }, if s.tuning { "Done" } else { "Options for the best moves" }, false, true, .Tune)
-                toggle(mut v, "on", s.hints, "Show the best moves", .Hints)
-            }
-        }
-        if tuning {
-            pick_row(mut v, "style", "Personality", arena.STYLES[s.hint_style], true, .Open(.HintStyle))
-            step_row(mut v, "elo", "Elo", if s.hint_elo == 0 { "Full" } else { "${s.hint_elo}" }, true) { up => .HintElo(up) }
-            step_row(mut v, "count", "Arrows", "${s.hint_count}", true) { up => .HintCount(up) }
-        } else if s.helping() {
-            if s.tips.is_empty() {
-                let done = s.pos().legal().is_empty()
-                v.row("none", ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v => v.text("t", if done { "The game is over here" } else { "Thinking…" }, v.style(ink(15.0, ui.FACE_REGULAR, white(0.6)))) }
-            }
-            for i in 0..std.num.min(s.tips.len(), rows) { best_line(s, mut v, i, row) }
-        }
-    }
-    tall
-}
-
-fn best_line(s: App, mut v: ui.View<Msg>, i: u64, tall: f32) {
-    let l = s.tips[i].line.clone()
-    let live = s.can_move()
-    let row = v.style(ui.Style { radius: 13.0, squircle: true, bg: .Some(white(0.0)), hover_bg: .Some(white(if live { 0.1 } else { 0.0 })), pad: ui.Insets.xy(6.0, 0.0), clip_children: true })
-    v.row_ix(i, ui.Box { style: row, h: .Fixed { pt: tall }, align: .Center, gap: 8.0 }) { mut v =>
-        if live { v.on_click(.Follow(i)) }
-        mark(mut v, i, s.tips[i].grade, 22.0)
-        let ahead = l.score >= 0
-        badge(mut v, "score", l.text(), 54.0, 24.0, if ahead { hex(0xF4F7FA, 1.0) } else { hex(0x0A0F16, 0.85) }, ink(13.0, ui.FACE_SEMIBOLD, if ahead { hex(0x0B1420, 1.0) } else { white(1.0) }))
-        let p = s.pos()
-        let (first, rest) = ("", "")
-        for k in 0..std.num.min(l.moves.len(), 5) {
-            let .Some(m) = p.read(l.moves[k]) else { break }
-            let san = p.san(m)
-            if k == 0 { first = san.clone() } else { rest.push(san); rest.push(" ") }
-            p = p.play(m)
-        }
-        v.text("first", first, v.style(ink(16.0, ui.FACE_BOLD, white(1.0))))
-        v.text_box("rest", rest, .Fill, .Fixed { pt: 20.0 }, v.style(ink(14.0, ui.FACE_REGULAR, white(0.62))))
-    }
-}
-
-fn toggle(mut v: ui.View<Msg>, key: str, on: bool, label: str, move msg: Msg) {
-    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(if on { hex(0x30D158, 1.0) } else { white(0.2) }), animate: true, pad: ui.Insets.all(2.0) })
-    v.stack(key, ui.Box { style: track, w: .Fixed { pt: 50.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+fn toggle(mut v: ui.View<Msg>, t: Tones, key: str, on: bool, label: str, move msg: Msg) {
+    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(if on { t.main } else { t.high }), animate: true, pad: ui.Insets.all(2.0) })
+    v.stack(key, ui.Box { style: track, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 20.0 } }) { mut v =>
         v.on_click(move msg)
         v.describe_label(label)
         v.describe_switch(on)
-        let x = v.spring("x", if on { 18.0 } else { 0.0 }, motion.SNAP)
+        let x = v.spring("x", if on { 14.0 } else { 0.0 }, motion.SNAP)
         v.row("r", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.rect("knob", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(1.0)), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.3 }), w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 24.0 } })
+            v.rect("knob", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(if on { t.on_main } else { hex(0xFFFFFF, 1.0) }) }), w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } })
         }
     }
 }
 
-/// The moves around the one on the board, as many as fit. The wheel steps through the game.
-fn moves(s: App, mut v: ui.View<Msg>, g: arena.Game, tall: f32) {
-    let st = v.style(ui.Style { radius: 20.0, squircle: true, bg: .Some(hex(0x000000, 0.2)), pad: ui.Insets.all(8.0), clip_children: true })
-    v.col("moves", ui.Box { style: st, h: .Fixed { pt: tall } }) { mut v =>
-        let line: f32 = 32.0
-        let fit = std.num.max(((tall - 16.0) / line).to_u64(), 1)
-        let rows = (g.moves.len() + 1) / 2
-        let at = if s.ply == 0 { 0 } else { (s.ply - 1) / 2 }
-        let from: u64 = 0
-        if rows > fit { from = std.num.min(if at > fit / 2 { at - fit / 2 } else { 0 }, rows - fit) }
-        if rows == 0 { v.row("none", ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v => v.text("t", "Moves appear here", v.style(ink(15.0, ui.FACE_REGULAR, white(0.5)))) } }
-        for n in from..std.num.min(from + fit, rows) {
-            v.row_ix(n, ui.Box { h: .Fixed { pt: line }, align: .Center }) { mut v =>
-                v.text_box("n", "${n + 1}", .Fixed { pt: 36.0 }, .Hug, v.style(ui.Style { text_align: .Some(.Center), ..ink(13.0, ui.FACE_REGULAR, white(0.5)) }))
-                for k in 0..2u64 {
-                    let i = n * 2 + k
-                    if i >= g.sans.len() { continue }
-                    let here = s.ply == i + 1
-                    let shines = s.shines(i + 1)
-                    let cell = v.style(ui.Style {
-                        corners: .Capsule, bg: .Some(if here { if shines { teal() } else { blue() } } else { white(0.0) }), hover_bg: .Some(if here { if shines { teal() } else { blue() } } else { white(0.1) })
-                        color: .Some(if shines && !here { hex(0x4FE0D8, 1.0) } else { white(if here { 1.0 } else { 0.92 }) }), font: font(15.0, if here || shines { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), pad: ui.Insets.xy(12.0, 0.0)
-                    })
-                    v.button_box("m$k", if shines { "${g.sans[i]}!!" } else { g.sans[i].clone() }, .Fixed { pt: 118.0 }, .Fixed { pt: 28.0 }, cell, .Go(i + 1))
-                }
-            }
+/// A key on the keyboard, and what it does.
+fn keycap(mut v: ui.View<Msg>, t: Tones, key: str, caps: [str], what: str) {
+    v.row(key, ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 5.0 }) { mut v =>
+        let st = v.style(ui.Style { radius: 6.0, border: .Some(t.line), border_w: 1.0 })
+        for i in 0..caps.len() {
+            v.row_ix(i, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("t", caps[i], v.style(ink(10.5, MONO, t.soft))) }
         }
+        v.row("what", ui.Box { w: .Hug, pad: ui.Insets { left: 3.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text("t", what, v.style(ink(12.0, TEXT, t.dim))) }
     }
-    v.on_input_masked(ui.InputMask.of(.Wheel), { move ev => match ev.kind { .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(.Step(if dy > 0.0 { 1 } else { -1 })) }, _ => .Pass } })
 }
 
-fn alert(s: App, mut v: ui.View<Msg>, a: Ask) {
-    let side = if s.mode() == .Bot { s.first_black } else if s.game is .Some(g) { g.black_to_move() } else { false }
-    let (title, text, yes) = match a {
-        .Draw => ("Agree to a Draw?", "Both players have to want this.", "Agree")
-        .Resign => ("Resign?", "${s.name(side)} gives up, and ${s.name(!side)} wins.", "Resign")
-        .Leave => ("Leave This Game?", "It won't count in the score.", "Leave")
-    }
-    let shade = v.style(ui.Style { bg: .Some(hex(0x000000, 0.42)), overlay: true, fade_enter: true, fade_exit: true })
-    v.col("alert", ui.Box { style: shade, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        let card = v.style(ui.Style { radius: 32.0, squircle: true, bg: .Some(hex(0x22303F, 1.0)), glass: .Surface, border: .Some(white(0.25)), border_w: 1.0, pad: ui.Insets.all(22.0), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.5 })
-        v.col("card", ui.Box { style: card, w: .Fixed { pt: 320.0 }, gap: 8.0 }) { mut v =>
-            v.text("title", title, v.style(ink(20.0, ui.FACE_BOLD, white(1.0))))
-            v.text("text", text, v.style(ink(15.0, ui.FACE_REGULAR, white(0.78))))
-            v.row("buttons", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                pill(mut v, "no", "Cancel", .Plain, .Fixed { pt: 134.0 }, 46.0, .Back)
-                pill(mut v, "yes", yes, if a == .Draw { .Main } else { .Danger }, .Fixed { pt: 134.0 }, 46.0, .Yes)
+/// A row to choose. The chosen one is lighter and has a white bar at its edge.
+fn entry(mut v: ui.View<Msg>, t: Tones, i: u64, label: str, on: bool, tall: f32, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(if on { t.lifted } else { t.card }), hover_bg: .Some(if on { t.lifted } else { t.wash }), pressed_bg: .Some(t.lifted) })
+    v.stack_ix(i, ui.Box { style: st, h: .Fixed { pt: tall } }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        if on {
+            v.col("mark", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+                v.rect("bar", ui.Box { style: v.style(ui.Style { bg: .Some(t.main), radii: .Some(ui.CornerRadii.new(0.0, 2.0, 2.0, 0.0)) }), w: .Fixed { pt: 3.0 }, h: .Fixed { pt: tall - 14.0 } })
             }
         }
+        v.row("in", ui.Box { h: .Fill, align: .Center, gap: 11.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v => body(mut v) }
     }
+}
+
+/// A small dark tile with something in it, in front of a name.
+fn tile(mut v: ui.View<Msg>, t: Tones, size: f32, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { radius: size * 0.29, bg: .Some(t.raised), border: .Some(t.line), border_w: 1.0 })
+    v.row("tile", ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v => body(mut v) }
+}
+
+/// A few words on a color of their own.
+fn chip(mut v: ui.View<Msg>, key: str, text: str, w: f32, h: f32, bg: ui.Color, words: ui.Style) {
+    v.row(key, ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(bg) }), w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v => v.text("text", text, v.style(words)) }
 }

@@ -25,13 +25,11 @@ pub struct Verdict {
 }
 
 pub linear struct Referee {
-    child: std.sys.IoChild
-    heard: std.bytes.Bytes
+    talk: arena.Talk
     /// The position its game starts from. Questions about the same game are quicker.
     base: str = ""
     /// The question it is working on, or none.
     job: Option<u64> = .None
-    gone: bool = false
 }
 
 /// How far it looks ahead. Chess.com itself looks about 18 moves deep, and the labels hardly differ from 12 on.
@@ -51,23 +49,15 @@ setoption name BlackElo value $elo
 }
 
 pub fn Referee.open(command: Vec<str>) -> Referee needs { std.sys.Process } fails { std.sys.IoError } {
-    let child = std.sys.spawn_io(std.sys.argv_command(command), std.sys.SpawnOptions {
-        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
-    })?
-    let r = Referee { child: move child, heard: std.bytes.Bytes.new() }
+    let r = Referee { talk: arena.Talk.open(command)? }
     // It only starts a new game from another position when it already knows these settings.
-    r.say("uci\n${settings(ELO, DEPTH)}")
+    r.talk.say("uci\n${settings(ELO, DEPTH)}")
     move r
 }
 
 pub fn Referee.drop(move r: Referee) needs { std.sys.Process } {
-    let Referee { child, .. } = move r
-    std.sys.IoChild.abort(move child)
-}
-
-fn Referee.say(mut r: Referee, text: str) {
-    let sent = try r.child.write_all(std.bytes.of_str(text))
-    if sent.is_err() { r.gone = true }
+    let Referee { talk, .. } = move r
+    arena.Talk.drop(move talk)
 }
 
 /// Asks about the last of `moves`, played one after the other from `base`.
@@ -76,26 +66,18 @@ pub fn Referee.ask(mut r: Referee, job: u64, base: str, moves: str, elo: u64, de
     let key = "$base|$elo|$depth"
     if r.base != key {
         r.base = key
-        r.say("ucinewgame\n${settings(elo, depth)}")
+        r.talk.say("ucinewgame\n${settings(elo, depth)}")
     }
     r.job = .Some(job)
-    r.say("position fen $base moves $moves\nfetch analysis\n")
+    r.talk.say("position fen $base moves $moves\nfetch analysis\n")
 }
 
 /// Takes in what it said, without waiting. The answer, once it is there, comes with the number of its question.
 /// It has a verdict for the base and for the position after each move. It is empty if the referee gave up.
 pub fn Referee.listen(mut r: Referee) -> Option<(u64, Vec<Verdict>)> {
     let .Some(job) = r.job else { return .None }
-    while !r.gone {
-        let n: Option<u64> = try r.child.read_stdout_within(mut r.heard, 0)
-        let .Some(n) = n else { break }
-        if n == 0 { r.gone = true }
-    }
-    if r.heard.is_empty() || r.heard.view_of()[r.heard.len() - 1] != 10 { return .None }
-    let text = std.text.from_utf8_lossy(r.heard)
-    for line in text.lines() {
+    for line in r.talk.hear() {
         if !line.starts_with("json {") { continue }
-        r.heard.clear()
         r.job = .None
         return .Some((job, read_verdicts(line[5..])))
     }

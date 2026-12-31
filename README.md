@@ -1,37 +1,36 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center"><img src="assets/banner.png" width="100%" alt="Sacrify: chess with a friend, or against nine bots. One of them only wants brilliant moves."></p>
 
-# Chess Arena
+Chess for two people on one PC, against nine bots, or for one person playing both sides while the best moves show. One of the bots hunts for the moves Chess.com calls brilliant. A Windows app written in [Blood](https://blood-lang.org).
 
-Chess for two people on one PC, against nine different bots, or for one person playing both sides with the best moves showing. It is a Windows app written in [Blood](https://blood-lang.org).
+[Download](https://github.com/purevices/sacrify/releases/latest) &nbsp; · &nbsp; [All versions](https://github.com/purevices/sacrify/releases) &nbsp; · &nbsp; [Issues](https://github.com/purevices/sacrify/issues)
 
-## Playing
+<br>
 
-Run `dist/ChessArena.exe`. Keep `stockfish.exe` and the `art` and `bots` folders next to it.
+<img src="assets/screenshot.png" width="100%" alt="A game against Brilliant Komodo, which has just given up its queen: the list of bots on the left, the board, and the moves on the right with the brilliant ones in teal">
 
-- **With a friend**: names, clocks, and a score that carries over between games. The best moves stay hidden until the game is over.
-- **Bot**: Komodo (with personalities), Maia 3, Stockfish 19, 11 and 6, Torch, Lozza and Wukong. Komodo, Maia and Stockfish 19 also play at a rating you choose. Any of them can start from an opening book.
-- **Brilliant Komodo**: Komodo at full strength that hunts for moves Chess.com would call brilliant (`!!`). More about it below.
-- **Both sides**: move White and Black yourself. Click a suggested move to play it. Go back and play something else to branch off.
+### What it does
 
-Drag a piece or click it and then its square. Left and right arrow keys step through the moves, up and down go to the start and the end, and F turns the board.
+**Play a friend on the same PC.** With names, clocks and a score that carries over from game to game. The best moves stay hidden until the game is over.
 
-The game is saved after every move in `%APPDATA%\ChessArena` and comes back paused.
+**Nine bots.** Komodo has seven personalities, from aggressive to defensive. Maia 3 plays like people of the rating you choose, mistakes included. Stockfish 19 is the strongest engine there is, and Torch is Chess.com's own. Stockfish 11 and 6, Lozza and Wukong are there too, and so is [Brilliant Komodo](#brilliant-komodo). They can start from the opening books of Tal, Kasparov, Fischer, Karpov and others.
 
-### Best moves
+**The best moves, at a glance.** Up to five arrows show them on the board. The number is a move's place in the order, and the color says how good it really is: blue is the best move, green is almost as good, yellow is a bit worse and red is a real mistake. Choose a personality or a rating, and the arrows show what such a player would do.
 
-Each arrow has a number for its place in the order and a color for how good it really is: blue is the best move, green is almost as good, yellow is a bit worse and red is a real mistake.
+**Both sides.** Move White and Black yourself. Click a suggested move to play it, and go back at any point to try something else.
 
-The gear sets how many arrows there are, and a personality and an Elo. With either of those, Komodo picks the moves such a player would choose. The colors still come from Stockfish at full strength.
+**The whole game in one line.** The wave under the moves goes up where White is better and down where Black is. Click it to jump there, or press play to watch the game again.
+
+<img src="assets/screenshot-light.png" width="100%" alt="The light look, with one person playing both sides and five arrows for the best moves">
 
 ### Brilliant Komodo
 
-It wants brilliant moves and nothing else. When there is one, it plays it. When there is none, it plays the move that brings one closest, even if that isn't the best move, and pays for it with a bit of its advantage. "Your Elo" tells it which mistakes to expect from you.
+It wants brilliant moves (`!!`) and nothing else. When there is one, it plays it. When there is none, it plays the move that brings one closest, even if that isn't the best move, and pays for it with a bit of its lead. **Your Elo** tells it which mistakes to expect from you. The board marks every brilliant in teal, yours too, and counts them beside the names.
 
-The board marks every brilliant with a teal `!!`, yours too, and counts them beside the names. They are also in the PGN.
+In 39 test games against Maia 1500, which plays like a person of that rating, it made **1.18 brilliants per game** and won all 39. Plain Komodo made 0.26. Every game was reviewed again from the first move afterwards, and only sacrifices that were the best move, or as good as the best, were counted. Against people it may be fewer, because they surprise it more often than Maia does.
 
-In 24 test games against Maia 1500, which plays like a person of that rating, it made **1.25 brilliants per game**, and won all 24. Plain Komodo made 0.26 per game. Every game was reviewed again from the first move afterwards, and only sacrifices that were the best move or as good as the best were counted. Against people it may be fewer, because they surprise it more often than Maia does.
-
-How it decides on a move, in about 4 seconds:
+<details>
+<summary><b>How it decides on a move</b></summary>
+<br>
 
 1. Komodo rates every legal move.
 2. Each move that offers a piece goes to the referee: the review engine of Chess.com itself, which is part of its Torch engine and also runs offline. If the referee calls one brilliant, the hunter plays it.
@@ -39,28 +38,68 @@ How it decides on a move, in about 4 seconds:
 4. A small neural network, the radar, guesses how likely a brilliant is in the turns after that.
 5. It plays the best trade between that hope and its chances to win. A big lead counts for little while the game is young, because Chess.com gives no brilliants in games that are already won.
 
-It also thinks ahead while you think, so it often answers at once. For all this it starts 13 small programs, which need about 2.5 GB of memory and give way to whatever else you do.
+This takes about 4 seconds. It also thinks ahead while you think, so it often answers at once. For all this it starts 13 small programs, which need about 2.5 GB of memory and give way to whatever else you do.
 
-Don't use it on Chess.com or any other site: that is cheating, and gets accounts closed.
+How it was built and tested is in [the report](reports/Komodo%20bot%20hunting%20brilliant%20moves.md).
 
-## Building
+</details>
 
-Needs Blood 0.0.28 and the Visual Studio C++ tools.
+Don't use it on Chess.com or any other site. That is cheating, and gets accounts closed.
+
+### Install
+
+1. Download **`Sacrify.msi`** from the [latest release](https://github.com/purevices/sacrify/releases/latest). It is about 114 MB.
+2. Open it and follow the steps. It needs no administrator rights, and puts Sacrify on your desktop and in the Start menu.
+3. For the bots, pick one on the left and click **Get the bots**. That is one more download of 115 MB. Stockfish 19 is there from the start.
+
+Windows may warn you first, because the installer is not signed. Click **More info**, then **Run anyway**.
+
+**To update,** open the installer of the new version. It replaces the old one and keeps your game, your scores and the bots.
+
+**Rather not install?** Download `Sacrify.zip` instead, unzip it and open `Sacrify.exe`. Keep the other files next to it.
+
+Works on 64-bit Windows 10 and 11.
+
+### Shortcuts
+
+| Keys | Action |
+|:---|:---|
+| <kbd>←</kbd> <kbd>→</kbd> | One move back, one move on |
+| <kbd>↑</kbd> <kbd>↓</kbd> | To the start, to the end |
+| <kbd>R</kbd> | Replay the game |
+| <kbd>F</kbd> | Turn the board |
+| <kbd>Esc</kbd> | Close a list, or put a piece down |
+
+Drag a piece, or click it and then its square. The mouse wheel over the moves steps through the game.
+
+<details>
+<summary><b>Help</b></summary>
+<br>
+
+**A bot stopped working.** Close Sacrify, delete the `bots` folder next to `Sacrify.exe`, and get the bots again. The installer puts Sacrify in `%LocalAppData%\Programs\Sacrify`.
+
+**Where is my game?** It is saved after every move in `%AppData%\Sacrify`, and comes back paused. **Copy game** copies it as PGN, which every chess site can read.
+
+**What goes over the internet?** Only the download of the bots, when you click for it. The bots themselves can read nothing but their own folder, and have no access to the network.
+
+</details>
+
+### Build it yourself
+
+You need Blood 0.0.28, Visual Studio with the C++ tools, and the .NET 10 SDK. One script downloads Stockfish and Node.js, builds the app, runs the tests, and makes the installer and the zip in `release`:
 
 ```
-blood build arena.app.main --release -o dist/ChessArena.exe
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
+
+After that, `dist` holds an app that is ready to run. While working on it, this is enough:
+
+```
+blood build arena.app.main --release -o dist/Sacrify.exe
 blood build arena.hunter.main --release -o dist/hunter.exe
 blood test
 ```
 
-`dist` isn't in git. To make it from scratch, copy `assets/pieces.rgba` and `assets/wallpaper.rgba` into `dist/art`, and put [Stockfish](https://stockfishchess.org/download/) at `dist/stockfish.exe`. The bots and books come out of a download of [ChessHv3](https://github.com/Red-Eric/ChessHv3), which needs Node.js:
+### Credits
 
-```
-node bots/install.js <ChessHv3 folder> dist/bots
-```
-
-The bots run as separate programs that can only read their own folder: no other files, no network and no other programs.
-
-## Credits
-
-The pieces are by Colin M.L. Burnett (CC BY-SA 3.0). Stockfish is free software under the GPL v3. Komodo and Torch belong to Chess.com, and ChessHv3 has no license, so don't pass the `bots` folder on.
+The pieces are by Colin M.L. Burnett (CC BY-SA 3.0), and Stockfish is free software under the GPL v3. Komodo and Torch belong to Chess.com. Those and the other bots come from [ChessHv3](https://github.com/Red-Eric/ChessHv3), which has no licence, so they are not in this repository or its releases. Everything else is in [THIRD-PARTY.md](THIRD-PARTY.md).

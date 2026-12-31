@@ -15,22 +15,30 @@ const BOT_MS: u64 = 1_000
 const HUNT_MS: u64 = 4_000
 /// A bot waits at least this long, so that its move doesn't land on top of yours.
 const BOT_PAUSE_MS: u64 = 600
+/// How long a glance at one move of the game takes, for the wave under the moves.
+const GLANCE_MS: u64 = 80
+/// From one move to the next in a replay.
+const REPLAY_MS: u64 = 800
 
 @derive(Copy, Eq) pub enum Ask { Draw, Resign, Leave }
 
 /// A list to choose from.
-@derive(Copy, Eq) pub enum Sheet { Bot, Style, Book, HintStyle }
+@derive(Copy, Eq) pub enum Sheet { Style, Book, HintStyle }
+
+/// How far the bots are that don't come with the app.
+pub enum Fetch { Here, Missing, Coming { got: u64, all: u64 }, Failed(str) }
 
 pub enum Msg {
-    Plan(arena.Mode), Time(u64), Who(u64), Start
-    Open(Sheet), Pick(u64), BotElo(bool)
-    Tune, HintElo(bool), HintCount(bool)
+    Plan(arena.Mode), Against(u64), Time(u64), Who(u64), Start
+    /// Comes with the place of what was pressed, when it was pressed with a pointer.
+    Open(Sheet, Option<ui.Rect>), Pick(u64), BotElo(u64)
+    Tune, HintElo(u64), HintCount(u64)
     Name { second: bool, text: str }
     Press { x: f32, y: f32 }, Drag { x: f32, y: f32 }, Release { x: f32, y: f32 }, LetGo
     Promote(u8), Back
-    Go(u64), Step(i64), Last
+    Go(u64), Step(i64), Last, Replay
     Takeback, Pause, Want(Ask), Yes, New, Rematch, Copy
-    Flip, AutoFlip, Sound, Hints
+    Flip, AutoFlip, Sound, Theme, Hints, Fetch
     Follow(u64)
 }
 
@@ -57,6 +65,7 @@ pub struct App {
     bot_score: u64 = 0
     /// The bot stopped working.
     bot_lost: bool = false
+    fetch: Fetch = .Here
     /// When the last move was made.
     moved_at: u64 = 0
     /// Whose moves to show: style 0 at rating 0 is simply the best play.
@@ -66,10 +75,13 @@ pub struct App {
     /// The best moves card shows its options.
     tuning: bool = false
     sheet: Option<Sheet> = .None
+    /// The place of what opened the list. It has no width when that isn't known.
+    anchor: ui.Rect = ui.Rect.zero()
     time: u64 = 3
     /// Who gets White: the first player, either, or the second.
     who: u64 = 1
     auto_flip: bool = false
+    light: bool = false
     sound: bool = true
     hints: bool = true
     /// `.None` while the next game is being chosen.
@@ -84,7 +96,11 @@ pub struct App {
     again: bool = false
     promoting: Option<(u8, u8)> = .None
     ask: Option<Ask> = .None
+    /// What to play after leaving this game.
+    then: Option<(arena.Mode, u64)> = .None
     slide: Option<Slide> = .None
+    /// When a replay shows its next move.
+    replay: Option<u64> = .None
     flip_at: Option<u64> = .None
     now: u64 = 0
     /// White and Black have each heard that their time is low.
@@ -95,9 +111,11 @@ pub struct App {
     lines: Vec<arena.Line> = []
     picks: Vec<str> = []
     tips: Vec<arena.Tip> = []
+    /// White's share before the first move and after each one, or less than 0 where nobody has looked yet.
+    shares: Vec<f32> = []
     engine: bool = false
     men: Vec<ui.ImageId> = []
-    wall: ui.ImageId = ui.ImageId.none()
+    logo: ui.ImageId = ui.ImageId.none()
     // Things for the loop to do, because only it can reach the system.
     cue: Option<Cue> = .None
     clip: Option<str> = .None
@@ -115,6 +133,12 @@ pub fn App.name(s: App, black: bool) -> str {
     if s.first_black == black { s.first.clone() } else if s.mode() == .Bot { s.bot_name() } else { s.second.clone() }
 }
 
+/// How the window calls a player.
+pub fn App.label(s: App, black: bool) -> str { if s.mode() == .Bot && s.first_black == black { "You" } else { s.name(black) } }
+
+/// The bot isn't on this PC yet. Only one Stockfish comes with the app.
+pub fn App.missing(s: App) -> bool { s.mode() == .Bot && !(s.fetch is .Here) && !arena.bots()[s.bot].script.is_empty() }
+
 pub fn App.pos(s: App) -> arena.chess.Pos { if s.game is .Some(g) { g.line[s.ply] } else { arena.chess.Pos.start() } }
 
 pub fn App.over(s: App) -> bool { if s.game is .Some(g) { !(g.result is .None) } else { false } }
@@ -131,7 +155,7 @@ pub fn App.paused(s: App) -> bool {
 /// The engine may look: always when alone or against a bot, and only after the game against a friend.
 pub fn App.may_help(s: App) -> bool { !(s.game is .None) && (s.mode() != .Friend || s.over()) }
 /// The moves come from Komodo, because they are to have a style or a rating.
-pub fn App.styled(s: App) -> bool { s.hint_style != 0 || s.hint_elo != 0 }
+pub fn App.styled(s: App) -> bool { s.fetch is .Here && (s.hint_style != 0 || s.hint_elo != 0) }
 
 pub fn App.bot_to_move(s: App) -> bool {
     let .Some(g) = s.game else { return false }
@@ -144,6 +168,37 @@ pub fn App.can_move(s: App) -> bool {
     if !(s.ask is .None) { return false }
     if g.mode == .Solo { return !s.pos().legal().is_empty() }
     s.ply == g.moves.len() && g.result is .None && !s.paused() && !s.bot_to_move()
+}
+
+/// White's share after `ply` moves, where it is known and may be shown.
+pub fn App.share_at(s: App, ply: u64) -> Option<f32> { if s.helping() && ply < s.shares.len() && s.shares[ply] >= 0.0 { .Some(s.shares[ply]) } else { .None } }
+
+/// The same at a point between two moves.
+pub fn App.share_between(s: App, at: f32) -> Option<f32> {
+    let ply = at.to_u64()
+    let .Some(a) = s.share_at(ply) else { return .None }
+    let .Some(b) = s.share_at(ply + 1) else { return .Some(a) }
+    .Some(a + (b - a) * (at - ply.to_f32()))
+}
+
+fn App.learn(mut s: App, ply: u64, share: f32) {
+    while s.shares.len() <= ply { s.shares.push(-1.0) }
+    s.shares[ply] = share
+}
+
+/// The first position of the game that nobody has looked at. The one on the board is already being looked at.
+fn App.blank(mut s: App) -> Option<u64> {
+    if !s.helping() { return .None }
+    let ends: Option<(u64, f32)> = .None
+    let blank: Option<u64> = .None
+    if s.game is .Some(g) {
+        for ply in 0..g.line.len() {
+            if ply < s.shares.len() && s.shares[ply] >= 0.0 { continue }
+            if arena.verdict(g.line[ply]) is .Some(x) { ends = .Some((ply, x)) } else if ply != s.ply && blank is .None { blank = .Some(ply) }
+        }
+    }
+    if ends is .Some((ply, x)) { s.learn(ply, x) }
+    blank
 }
 
 /// The square under a point on the board, or `.None` beside it.
@@ -187,16 +242,26 @@ fn App.try_move(mut s: App, from: u8, to: u8, slid: bool) -> bool {
     true
 }
 
+/// How the move that led to `ply` sounds.
+fn App.cue_at(s: App, ply: u64) -> Cue {
+    let .Some(g) = s.game else { return .Move }
+    if s.shines(ply) { .Brilliant } else if g.line[ply].in_check() { .Check } else if g.line[ply - 1].at(g.moves[ply - 1].to) != 0 { .Capture } else { .Move }
+}
+
 fn App.commit(mut s: App, m: arena.chess.Move, slid: bool) {
-    let took = s.pos().at(m.to) != 0
     let (ply, now) = (s.ply, s.now)
+    // A move that was already made here changes nothing about the ones after it.
+    let known = if s.game is .Some(g) { ply < g.moves.len() && g.moves[ply] == m } else { false }
     let made = s.change { mut g => g.play(ply, m, now) }
     s.put_down()
+    s.replay = .None
     if made {
         s.ply = ply + 1
+        if !known { s.shares.truncate(s.ply) }
         s.slide = if slid { .Some(Slide { from: m.from, to: m.to, since: now }) } else { .None }
-        s.cue = .Some(if s.pos().in_check() { .Check } else if took { .Capture } else { .Move })
+        s.cue = .Some(s.cue_at(s.ply))
         s.moved_at = now
+        s.copied = false
         if s.auto_flip && s.mode() == .Friend { s.flip_at = .Some(now + FLIP_AFTER_MS) }
     }
     s.changed = true
@@ -231,6 +296,8 @@ fn App.begin(mut s: App) {
     s.warned_black = false
     s.copied = false
     s.slide = .None
+    s.replay = .None
+    s.shares = []
     s.flip_at = .None
     s.changed = true
 }
@@ -269,12 +336,35 @@ fn App.hear(mut s: App, note: str) {
     }
 }
 
+/// Takes in a line of the script that gets the bots.
+fn App.fetched(mut s: App, said: str) {
+    let words = said.split(" ")
+    if words[0] == "got" && words.len() == 3 { s.fetch = .Coming { got: std.num.parse_u64(words[1]) ?? 0, all: std.num.parse_u64(words[2]) ?? 0 } }
+    if words[0] == "done" { s.fetch = .Here }
+    if said.starts_with("failed ") { s.fetch = .Failed(said[7..].clone()) }
+}
+
 /// A different bot starts with a clean score.
 fn App.new_bot(mut s: App) {
     s.you_score = 0
     s.bot_score = 0
     let b = arena.bots()[s.bot].clone()
+    // The hunter wants to know who it is up against, so there is no best play to choose.
+    if b.hunts && s.bot_elo == 0 { s.bot_elo = b.high }
     if s.bot_elo != 0 && b.high != 0 { s.bot_elo = std.num.clamp(s.bot_elo, b.low, b.high) }
+    s.changed = true
+}
+
+/// There are moves that would be lost. A finished game against someone is counted, and may go.
+fn App.at_stake(s: App) -> bool { if s.game is .Some(g) { !g.moves.is_empty() && (g.mode == .Solo || g.result is .None) } else { false } }
+
+/// Goes over to another kind of game or another bot. A game that would be lost asks first.
+fn App.turn_to(mut s: App, plan: arena.Mode, bot: u64) {
+    if s.mode() == plan && (plan != .Bot || s.bot == bot) { return }
+    if s.at_stake() { s.put_down(); s.then = .Some((plan, bot)); s.ask = .Some(.Leave); return }
+    if !(s.game is .None) { s.leave() }
+    s.plan = plan
+    if plan == .Bot && s.bot != bot { s.bot = bot; s.new_bot() }
     s.changed = true
 }
 
@@ -284,6 +374,8 @@ fn App.leave(mut s: App) {
     s.ply = 0
     s.flipped = false
     s.slide = .None
+    s.replay = .None
+    s.shares = []
     s.flip_at = .None
     s.changed = true
 }
@@ -298,6 +390,15 @@ fn App.tick(mut s: App, now: u64) -> bool {
         if now >= t && s.held is .None {
             s.flip_at = .None
             if s.game is .Some(g) { s.flipped = g.black_to_move() }
+            fresh = true
+        }
+    }
+    if s.replay is .Some(t) {
+        let most = if s.game is .Some(g) { g.moves.len() } else { 0 }
+        if now >= t && s.held is .None {
+            s.show(s.ply + 1)
+            if s.ply > 0 { s.cue = .Some(s.cue_at(s.ply)) }
+            s.replay = if s.ply < most { .Some(now + REPLAY_MS) } else { .None }
             fresh = true
         }
     }
@@ -317,11 +418,11 @@ fn App.tick(mut s: App, now: u64) -> bool {
 pub fn App.update(mut s: App, move msg: Msg, coin: bool) {
     let now = s.now
     match move msg {
-        .Plan(m) => s.plan = m
-        .Open(sheet) => { s.put_down(); s.sheet = .Some(sheet) }
+        .Plan(m) => s.turn_to(m, s.bot)
+        .Against(i) => s.turn_to(.Bot, i)
+        .Open(sheet, from) => { s.put_down(); s.sheet = .Some(sheet); s.anchor = from ?? ui.Rect.zero() }
         .Pick(i) => {
             match s.sheet {
-                .Some(.Bot) => { s.bot = i; s.new_bot() }
                 .Some(.Style) => { s.bot_style = i; s.new_bot() }
                 .Some(.Book) => { s.bot_book = i; s.new_bot() }
                 .Some(.HintStyle) => { s.hint_style = i; s.picks = []; s.weigh(); s.changed = true }
@@ -329,17 +430,10 @@ pub fn App.update(mut s: App, move msg: Msg, coin: bool) {
             }
             s.sheet = .None
         }
-        .BotElo(up) => {
-            let b = arena.bots()[s.bot].clone()
-            if b.high != 0 { s.bot_elo = arena.next_elo(s.bot_elo, up, b.low, b.high); s.new_bot() }
-        }
+        .BotElo(elo) => if elo != s.bot_elo { s.bot_elo = elo; s.new_bot() }
         .Tune => s.tuning = !s.tuning
-        .HintElo(up) => { s.hint_elo = arena.next_elo(s.hint_elo, up, 400, 3400); s.picks = []; s.weigh(); s.changed = true }
-        .HintCount(up) => {
-            s.hint_count = if up { std.num.min(s.hint_count + 1, 5) } else { std.num.max(s.hint_count, 2) - 1 }
-            s.weigh()
-            s.changed = true
-        }
+        .HintElo(elo) => if elo != s.hint_elo { s.hint_elo = elo; s.picks = []; s.weigh(); s.changed = true }
+        .HintCount(n) => { s.hint_count = std.num.clamp(n, 1, 5); s.weigh(); s.changed = true }
         .Time(i) => s.time = i
         .Who(i) => s.who = i
         .Name { second, text } => {
@@ -380,10 +474,18 @@ pub fn App.update(mut s: App, move msg: Msg, coin: bool) {
         }
         .LetGo => s.held = .None
         .Promote(promo) => if s.promoting is .Some((from, to)) { s.commit(arena.chess.Move { from, to, promo }, false) }
-        .Back => if !(s.sheet is .None) { s.sheet = .None } else if !(s.ask is .None) { s.ask = .None } else { s.put_down() }
-        .Go(ply) => s.show(ply)
-        .Step(by) => if by < 0 { if s.ply > 0 { s.show(s.ply - 1) } } else { s.show(s.ply + 1) }
-        .Last => s.show(std.u64.MAX)
+        .Back => if !(s.sheet is .None) { s.sheet = .None } else if !(s.ask is .None) { s.ask = .None; s.then = .None } else { s.put_down() }
+        .Go(ply) => { s.replay = .None; s.show(ply) }
+        .Step(by) => { s.replay = .None; if by < 0 { if s.ply > 0 { s.show(s.ply - 1) } } else { s.show(s.ply + 1) } }
+        .Last => { s.replay = .None; s.show(std.u64.MAX) }
+        .Replay => {
+            if !(s.replay is .None) { s.replay = .None; return }
+            let most = if s.game is .Some(g) { g.moves.len() } else { 0 }
+            if most == 0 { return }
+            s.put_down()
+            // From the start when it's at the end, and otherwise from where it is.
+            if s.ply == most { s.show(0); s.replay = .Some(now + REPLAY_MS / 2) } else { s.replay = .Some(now) }
+        }
         .Takeback => {
             // Against a bot it goes back to your own move. A bot's first move can't be taken back.
             let mine = s.first_black
@@ -397,8 +499,10 @@ pub fn App.update(mut s: App, move msg: Msg, coin: bool) {
             if done {
                 s.put_down()
                 s.slide = .None
+                s.replay = .None
                 s.flip_at = .None
-                if s.game is .Some(g) { s.ply = g.moves.len(); if s.auto_flip && g.mode == .Friend { s.flipped = g.black_to_move() } }
+                s.copied = false
+                if s.game is .Some(g) { s.ply = g.moves.len(); s.shares.truncate(s.ply + 1); if s.auto_flip && g.mode == .Friend { s.flipped = g.black_to_move() } }
                 s.moved_at = now
                 s.changed = true
             }
@@ -414,16 +518,13 @@ pub fn App.update(mut s: App, move msg: Msg, coin: bool) {
             let a = s.ask
             s.ask = .None
             match a {
-                .Some(.Leave) => s.leave()
+                .Some(.Leave) => { s.leave(); if s.then is .Some((plan, bot)) { s.then = .None; s.turn_to(plan, bot) } }
                 .Some(.Draw) => if !s.over() { let _ = s.change { mut g => g.agree_draw(now); true }; s.ended() }
                 .Some(.Resign) => if !s.over() { let mine = s.first_black; let _ = s.change { mut g => let side = if g.mode == .Bot { mine } else { g.black_to_move() }; g.resign(side, now); true }; s.ended() }
                 .None => {}
             }
         }
-        .New => {
-            let busy = if s.game is .Some(g) { g.mode != .Solo && !g.moves.is_empty() && g.result is .None } else { false }
-            if busy { s.put_down(); s.ask = .Some(.Leave) } else { s.leave() }
-        }
+        .New => if s.at_stake() { s.put_down(); s.ask = .Some(.Leave) } else { s.leave() }
         .Rematch => { s.first_black = !s.first_black; s.begin() }
         .Copy => {
             if s.game is .Some(g) {
@@ -439,7 +540,9 @@ pub fn App.update(mut s: App, move msg: Msg, coin: bool) {
             s.changed = true
         }
         .Sound => { s.sound = !s.sound; s.changed = true }
+        .Theme => { s.light = !s.light; s.changed = true }
         .Hints => { s.hints = !s.hints; s.changed = true }
+        .Fetch => s.fetch = if s.fetch is .Coming { .. } { .Missing } else { .Coming { got: 0, all: 0 } }
         .Follow(i) => {
             if !s.can_move() || i >= s.tips.len() { return }
             if s.pos().read(s.tips[i].line.moves[0]) is .Some(m) { s.commit(m, true) }
@@ -450,7 +553,7 @@ pub fn App.update(mut s: App, move msg: Msg, coin: bool) {
 fn App.keep(s: App) -> Kept {
     let k = Kept {
         names: [s.first.clone(), s.second.clone()], scores: [s.first_score, s.second_score], first_black: s.first_black
-        solo: s.is_solo(), time: s.time, who: s.who, auto_flip: s.auto_flip, sound: s.sound, hints: s.hints
+        solo: s.is_solo(), time: s.time, who: s.who, auto_flip: s.auto_flip, light: s.light, sound: s.sound, hints: s.hints
         against_bot: s.mode() == .Bot, bot: s.bot, bot_style: s.bot_style, bot_elo: s.bot_elo, bot_book: s.bot_book
         bot_scores: [s.you_score, s.bot_score], hint_style: s.hint_style, hint_elo: s.hint_elo, hint_count: s.hint_count
         playing: false, base: 0, bonus: 0, moves: [], brilliant: [], white_left: 0, black_left: 0, before: [], result: 0, why: ""
@@ -492,6 +595,7 @@ fn App.restore(mut s: App, k: Kept) {
     s.time = k.time
     s.who = k.who
     s.auto_flip = k.auto_flip
+    s.light = k.light
     s.sound = k.sound
     s.hints = k.hints
     if !k.playing { return }
@@ -523,8 +627,8 @@ fn App.load_art(mut s: App, mut w: ui.Window, folder: str) needs { ui.WindowHost
     if art is .Some(px) {
         if px.len() == one * 12 { for i in 0..12u64 { s.men.push(w.upload_image(px.view_of()[i * one..(i + 1) * one], 160, 160)) } }
     }
-    let wall: Option<Vec<u8>> = try std.sys.Fs.read("${folder}art\\wallpaper.rgba")
-    if wall is .Some(px) { if px.len() == 480 * 320 * 4 { s.wall = w.upload_image(px, 480, 320) } }
+    let logo: Option<Vec<u8>> = try std.sys.Fs.read("${folder}art\\logo.rgba")
+    if logo is .Some(px) { if px.len() == 40 * 40 * 4 { s.logo = w.upload_image(px, 40, 40) } }
 }
 
 /// A scene to take a picture of, for checking how the app looks. `--scene solo --shot file.png --after 2500`
@@ -532,13 +636,17 @@ fn App.stage(mut s: App, scene: str) {
     if scene.is_empty() { return }
     s.first = "Ann"
     s.second = "Ben"
-    if scene == "solo" || scene == "promote" || scene == "styled" || scene == "tuning" { s.plan = .Solo }
+    if scene.starts_with("solo") || scene == "promote" || scene == "styled" || scene == "tuning" { s.plan = .Solo }
     if scene.starts_with("bot") { s.plan = .Bot; s.time = 5; s.who = 0 }
     if scene == "styled" { s.hint_style = 1; s.hint_elo = 1000; s.hint_count = 5 }
     s.tuning = scene == "tuning"
-    if scene == "botlist" { s.sheet = .Some(.Bot) }
+    if scene == "missingsetup" { s.fetch = .Missing }
+    if scene == "comingsetup" { s.fetch = .Coming { got: 47_300_000, all: 115_500_000 } }
+    if scene == "failedsetup" { s.fetch = .Failed("Can't reach GitHub. Check the internet connection.") }
+    if !(s.fetch is .Here) { s.plan = .Bot; s.bot = 8 }
+    if scene == "botlist" { s.sheet = .Some(.Style); s.anchor = ui.Rect.new(1066.0, 219.0, 188.0, 34.0) }
     if scene.starts_with("bothunt") { s.bot = 8; s.bot_elo = 1400 }
-    if scene == "setup" || scene == "botsetup" || scene == "botlist" || scene == "bothuntsetup" { return }
+    if scene.ends_with("setup") || scene == "botlist" { return }
     if scene == "botblack" { s.first_black = true; s.begin(); return }
     s.begin()
     let moves = if scene == "over" { "f2f3 e7e5 g2g4 d8h4" } else if scene == "promote" { "a2a4 b7b5 a4b5 a7a6 b5a6 c8b7 a6b7 h7h6" } else { "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 b2b4 c5b4 c2c3 b4a5 d2d4 e5d4 e1g1 d4c3" }
@@ -561,7 +669,7 @@ fn tend(mut slot: Option<arena.Engine>, position: str, black: bool, options: str
     if std.mem.replace(mut slot, .None) is .Some(e) {
         e.look_at(position, black, options, think_ms)
         h.fresh = e.listen()
-        h.gone = e.gone
+        h.gone = e.talk.gone
         h.best = e.best.clone()
         h.note = e.note.clone()
         if h.fresh { h.lines = e.lines.clone() }
@@ -574,18 +682,29 @@ pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, Win } {
         let (scene, shot) = ("", "")
         let after: u64 = 2500
+        let least = ui.Size { w: 1080.0, h: 700.0 }
+        let size = ui.Size { w: 1280.0, h: 820.0 }
+        let folder = own_folder()
+        let sounds = Sounds.make()
+        let s = App {}
+        s.now = now_ms()
         let words = std.os.args()
         for i in 1..words.len() {
             if words[i - 1] == "--scene" { scene = words[i].clone() }
             if words[i - 1] == "--shot" { shot = words[i].clone() }
             if words[i - 1] == "--after" { after = std.num.parse_u64(words[i]) ?? after }
+            if words[i] == "--light" { s.light = true }
+            if words[i] == "--small" { size = least }
         }
-        let folder = own_folder()
-        let sounds = Sounds.make()
-        let s = App {}
-        s.now = now_ms()
-        if scene.is_empty() { if read_kept() is .Some(k) { s.restore(k) } }
+        if scene.is_empty() {
+            if read_kept() is .Some(k) { s.restore(k) }
+            // It is the last one to arrive.
+            let there: Option<bool> = try std.sys.Fs.exists("${folder}bots\\komodo.js")
+            if !(there ?? false) { s.fetch = .Missing }
+        }
         s.stage(scene)
+        let fetcher: Option<arena.Talk> = .None
+        defer if move fetcher is .Some(t) { arena.Talk.drop(move t) }
         // Stockfish judges every position. Komodo picks moves with a style or a rating, and starts when that is wanted.
         let judge: Option<arena.Engine> = try arena.Engine.open(["${folder}stockfish.exe"], "setoption name Threads value 4\nsetoption name Hash value 128\n")
         defer if move judge is .Some(e) { arena.Engine.drop(move e) }
@@ -593,6 +712,10 @@ pub fn main() -> u8 {
         let picker: Option<arena.Engine> = .None
         defer if move picker is .Some(e) { arena.Engine.drop(move e) }
         let picker_tried = false
+        // A second Stockfish glances at the moves nobody has looked at, and goes again when there are none left.
+        let critic: Option<arena.Engine> = .None
+        defer if move critic is .Some(e) { arena.Engine.drop(move e) }
+        let critic_lost = false
         let bot: Option<arena.Engine> = .None
         defer if move bot is .Some(e) { arena.Engine.drop(move e) }
         // Which bot is running and which book is open.
@@ -601,6 +724,7 @@ pub fn main() -> u8 {
         let place = ""
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
+        r.set_fonts(font_set(folder))
         let opened = s.now
         let first = true
         let running = true
@@ -610,10 +734,10 @@ pub fn main() -> u8 {
             running = r.next(
                 mut s,
                 { s, mut sh =>
-                    sh.window_with(ui.app.MAIN, "Chess Arena", ui.app.WindowSpec {
-                        kind: .Standard { initial_size: ui.Size { w: 1180.0, h: 800.0 }, min: .Some(ui.Size { w: 960.0, h: 700.0 }) }
-                        theme: .Dark
-                        capacity: 512
+                    sh.window_with(ui.app.MAIN, NAME, ui.app.WindowSpec {
+                        kind: .Standard { initial_size: size, min: .Some(least), toolbar: .Unified { sidebar_w: 0.0 } }
+                        theme: if s.light { .Light } else { .Dark }
+                        capacity: 1024
                     })
                 },
                 { _w, s, mut v => draw(s, mut v) },
@@ -631,7 +755,12 @@ pub fn main() -> u8 {
             // To grade moves that aren't among the best, it has to look at all of them.
             let many = if s.styled() { 250 } else { s.hint_count }
             let h = tend(mut judge, want, s.pos().black, "setoption name MultiPV value $many\n", JUDGE_MS)
-            if h.fresh { s.lines = h.lines.clone(); s.weigh(); r.invalidate(ui.app.MAIN) }
+            if h.fresh {
+                s.lines = h.lines.clone()
+                if !s.lines.is_empty() { s.learn(s.ply, s.lines[0].share()) }
+                s.weigh()
+                r.invalidate(ui.app.MAIN)
+            }
             if h.gone && s.engine { s.engine = false; s.lines = []; s.tips = []; r.invalidate(ui.app.MAIN) }
             if s.styled() && !want.is_empty() && !picker_tried {
                 picker_tried = true
@@ -647,15 +776,38 @@ pub fn main() -> u8 {
                 s.weigh()
                 r.invalidate(ui.app.MAIN)
             }
+            let blank: Option<u64> = if critic_lost { .None } else { s.blank() }
+            if blank is .None { if std.mem.replace(mut critic, .None) is .Some(old) { arena.Engine.drop(move old) } }
+            if blank is .Some(ply) {
+                if critic is .None {
+                    let e: Option<arena.Engine> = try arena.Engine.open(["${folder}stockfish.exe"], "")
+                    critic_lost = e is .None
+                    if std.mem.replace(mut critic, move e) is .Some(old) { arena.Engine.drop(move old) }
+                }
+                let (line, black) = if s.game is .Some(g) { (g.engine_line(ply), g.line[ply].black) } else { ("", false) }
+                let h = tend(mut critic, line, black, "", GLANCE_MS)
+                if h.gone { critic_lost = true }
+                if h.fresh && !h.best.is_empty() && !h.lines.is_empty() { s.learn(ply, h.lines[0].share()); r.invalidate(ui.app.MAIN) }
+            }
+            let coming = s.fetch is .Coming { .. } && scene.is_empty()
+            if std.mem.replace(mut fetcher, .None) is .Some(t) {
+                for said in t.hear() { s.fetched(said); r.invalidate(ui.app.MAIN) }
+                if t.gone && s.fetch is .Coming { .. } { s.fetch = .Failed("It stopped before it was done.") }
+                if !coming || t.gone { arena.Talk.drop(move t) } else if std.mem.replace(mut fetcher, .Some(move t)) is .Some(old) { arena.Talk.drop(move old) }
+            } else if coming {
+                let t: Option<arena.Talk> = try arena.Talk.open(["${folder}node.exe", "${folder}scripts\\install.js", "${folder}bots"])
+                if t is .None { s.fetch = .Failed("Some of the app's files are missing. Install it again.") }
+                if std.mem.replace(mut fetcher, move t) is .Some(old) { arena.Talk.drop(move old) }
+            }
             // The bot starts with the game, so that it is ready when its turn comes.
-            let thinking = s.bot_to_move() && !s.bot_lost
-            if s.mode() == .Bot && !(s.game is .None) && !s.over() && !s.bot_lost && bot_is != .Some(s.bot) {
+            let thinking = s.bot_to_move() && !s.bot_lost && !s.missing()
+            if s.mode() == .Bot && !(s.game is .None) && !s.over() && !s.bot_lost && !s.missing() && bot_is != .Some(s.bot) {
                 bot_is = .Some(s.bot)
                 let e: Option<arena.Engine> = try arena.Engine.open(arena.bots()[s.bot].command(folder), "")
                 if e is .None { s.bot_lost = true }
                 if std.mem.replace(mut bot, move e) is .Some(old) { arena.Engine.drop(move old) }
             }
-            if thinking && book_is != s.bot_book {
+            if thinking && s.fetch is .Here && book_is != s.bot_book {
                 book_is = s.bot_book
                 let b: Option<Vec<u8>> = try std.sys.Fs.read("${folder}bots\\${arena.BOOKS[s.bot_book].1}")
                 book = if s.bot_book == 0 { [] } else { b ?? [] }

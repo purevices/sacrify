@@ -1,4 +1,7 @@
 .blood/
 dist/
+release/
+bin/
+obj/
 *.exe
 *.pdb
