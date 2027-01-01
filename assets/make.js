@@ -1,4 +1,4 @@
-// Draws icon.svg into sacrify.ico and logo.rgba, and takes the pictures in pictures.html: node assets/make.js
+// Draws icon.svg into sacrify.ico and logo.rgba, and takes the pictures in pictures.html and banner.html: node assets/make.js
 const fs = require('fs'), os = require('os'), path = require('path'), { execFileSync } = require('child_process')
 // The Edge that comes with Windows does the drawing.
 const program = ['C:/Program Files (x86)', 'C:/Program Files'].map(p => p + '/Microsoft/Edge/Application/msedge.exe').find(p => fs.existsSync(p))
@@ -42,9 +42,17 @@ fs.writeFileSync(path.join(__dirname, 'sacrify.ico'), Buffer.concat([head, ...im
 // The page has to lie here while its picture is taken, for its fonts and the logo.
 const pictures = path.join(__dirname, 'pictures-now.html')
 fs.writeFileSync(pictures, fs.readFileSync(path.join(__dirname, 'pictures.html'), 'utf8').replace('PIECES', fs.readFileSync(path.join(__dirname, 'pieces.rgba')).toString('base64')))
-for (const [part, size, scale, file] of [['banner', '1280,400', 2, 'assets/banner.png'], ['dialog', '986,624', 1, 'installer/dialog.png'], ['strip', '986,116', 1, 'installer/banner.png']]) {
-  edge('--window-size=' + size, '--force-device-scale-factor=' + scale, '--screenshot=' + path.join(__dirname, '..', file), address(pictures) + '#' + part)
+for (const [part, size, file] of [['dialog', '986,624', 'dialog.png'], ['strip', '986,116', 'banner.png']]) {
+  edge('--window-size=' + size, '--force-device-scale-factor=1', '--screenshot=' + path.join(__dirname, '../installer', file), address(pictures) + '#' + part)
 }
 fs.rmSync(pictures)
+// The banner of the README, and the cards for the profile page of purevices, which is another repository.
+fs.mkdirSync(path.join(__dirname, '../release'), { recursive: true })
+for (const [part, size, folder] of [['banner', '1600,474', '.'], ['banner-mobile', '1000,440', '.'], ['card', '1600,316', '../release'], ['card-mobile', '1000,342', '../release']]) {
+  const png = path.join(dir, part + '.png')
+  edge('--window-size=' + size, '--force-device-scale-factor=1', '--screenshot=' + png, address(path.join(__dirname, 'banner.html')) + '#' + part)
+  fs.writeFileSync(page, `<body><canvas id="c"></canvas><img src="data:image/png;base64,${fs.readFileSync(png).toString('base64')}" onload="c.width = this.width; c.height = this.height; c.getContext('2d').drawImage(this, 0, 0); document.body.textContent = c.toDataURL('image/webp', .92)">`)
+  fs.writeFileSync(path.join(__dirname, folder, part + '.webp'), Buffer.from(edge('--dump-dom', address(page)).match(/image\/webp;base64,([^<]+)/)[1], 'base64'))
+}
 fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 console.log('sacrify.ico', at, 'logo.rgba', parts[sizes.length * 2].length / 2)

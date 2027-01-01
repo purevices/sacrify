@@ -1,3 +1,8 @@
 * text=auto eol=lf
 *.rgba binary
 *.ico binary
+
+# GitHub doesn't know Blood yet, and would call this a JavaScript app.
+*.js linguist-detectable=false
+*.html linguist-detectable=false
+*.ps1 linguist-detectable=false

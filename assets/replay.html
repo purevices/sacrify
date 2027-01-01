@@ -1,0 +1,122 @@
+<!-- The end of a test game, which replay.js films for the README. The fonts come from Google Fonts. -->
+<!DOCTYPE html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,100..1000&family=Newsreader:opsz,wght@6..72,200..800&display=block">
+<style>body { margin: 0; background: #141a2d }</style>
+<canvas id="picture" width="1600" height="856"></canvas>
+<script>{
+// Maia 1500 has just played 13.Qb3 against Brilliant Komodo.
+const start = 'rn2k2r/pp4pp/2p1pq2/8/1b6/1Q1P4/PP1P1PPP/R1B1R1K1'
+// What comes next, how it is written, for how long it stays, and whether it is brilliant.
+const MOVES = [
+  ['e8g8', 'O-O', 1900, 1], ['b3b4', 'Qxb4', 1000], ['f6f2', 'Qxf2+', 1100], ['g1h1', 'Kh1', 950], ['c6c5', 'c5', 950], ['b4e4', 'Qe4', 1150], ['f2f1', 'Qf1+', 2300, 1], ['e1f1', 'Rxf1', 1100], ['f8f1', 'Rxf1#', 4800],
+]
+const LEAD = 1500, GLIDE = 340, POP = 300
+const W = 1600, H = 856, x = picture.getContext('2d'), SIDE = 93, BX = 56, BY = 56
+const INK = '#f3f1ea', SOFT = '#b9c4d3', TEAL = '#1baca6'
+const ease = t => 1 - (1 - Math.max(0, Math.min(1, t))) ** 3
+const spot = q => [q.charCodeAt(0) - 97, 8 - q[1]]
+const read = fen => { const at = {}; fen.split('/').forEach((row, y) => { let f = 0; for (const c of row) if (+c) f += +c; else at['abcdefgh'[f++] + (8 - y)] = c }); return at }
+// Every position, and what slides into it.
+const boards = [read(start)], slides = [[]]
+for (const [m] of MOVES) {
+  const at = { ...boards.at(-1) }, from = m.slice(0, 2), to = m.slice(2, 4), all = [[from, to, at[from]]], lost = at[to]
+  at[to] = at[from]; delete at[from]
+  if (m === 'e8g8') { at.f8 = at.h8; delete at.h8; all.push(['h8', 'f8', 'r']) }
+  boards.push(at); slides.push(Object.assign(all, { lost }))
+}
+const begins = MOVES.reduce((a, m) => [...a, a.at(-1) + m[2] + GLIDE], [LEAD])
+const length = begins.at(-1), RESULT = 700
+// The times at which something changes: while a man moves, while the marks jump out, and when the result comes.
+const times = [0, ...MOVES.flatMap((m, i) => Array.from({ length: Math.ceil((GLIDE + (m[3] ? POP : 0) + 80) / 40) }, (_, k) => begins[i] + (k + 1) * 40)), ...Array.from({ length: 12 }, (_, k) => begins.at(-2) + RESULT + (k - 1) * 40)]
+
+let seed = 11
+const random = () => { seed = seed + 0x6d2b79f5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 }
+const grid = Array.from({ length: 4096 }, random)
+const wave = t => { const i = Math.floor(t), f = t - i, u = f * f * (3 - 2 * f), a = grid[i & 4095]; return a + (grid[i + 1 & 4095] - a) * u - .5 }
+const rough = (t, n) => { let sum = 0, size = 1; for (let i = 0; i < n; i++) { sum += wave(t + i * 37.7) * size; t *= 2.07; size *= .52 } return sum }
+
+// What never moves is drawn once: the night, the moon, the mountains and the empty board.
+const still = document.createElement('canvas'); still.width = W; still.height = H
+const paint = () => {
+  const s = still.getContext('2d'), glow = (cx, cy, r, ...all) => { const g = s.createRadialGradient(cx, cy, 0, cx, cy, r); all.forEach(a => g.addColorStop(...a)); return g }
+  s.fillStyle = glow(1476, 118, 1500, [0, '#5b6e83'], [.07, '#4c5f75'], [.16, '#3a4c65'], [.28, '#293852'], [.42, '#1d2944'], [.62, '#17213a'], [1, '#141a2d']); s.fillRect(0, 0, W, H)
+  s.fillStyle = glow(1476, 118, 150, [0, '#e7e6dd88'], [.3, '#e7e6dd50'], [.55, '#c9d0d220'], [1, '#c9d0d200']); s.fillRect(1300, 0, 300, 300)
+  s.fillStyle = '#ebeae0'; s.beginPath(); s.arc(1476, 118, 44, 0, 7); s.fill()
+  const far = document.createElement('canvas'); far.width = W; far.height = H; const h = far.getContext('2d')
+  for (const [peaks, size, detail, off, high, low] of [
+    [[[1352, 138, 200], [1540, 214, 230], [1130, 84, 190], [930, 48, 130]], 36, 10, 3, '#5d738a', '#71879b'],
+    [[[1430, 118, 180], [1230, 82, 200], [1612, 150, 170], [1020, 44, 150]], 28, 10, 21, '#455c78', '#5c738c'],
+    [[[1290, 56, 190], [1540, 84, 200], [1070, 32, 170]], 22, 10, 44, '#30456a', '#435a79'],
+  ]) {
+    const p = new Path2D(); let peak = 0; p.moveTo(800, H + 9)
+    for (let px = 800; px <= W; px++) {
+      let y = 0; for (const [cx, tall, wide] of peaks) y = Math.max(y, tall * Math.max(0, 1 - Math.abs(px - cx) / wide) ** 1.18)
+      y += (rough(px / 72 + off, 3) * size + rough(px / 10 + off * 3, 4) * detail) * Math.min(1, y / 24); peak = Math.max(peak, y); p.lineTo(px, H - y)
+    }
+    p.lineTo(W, H + 9); const g = h.createLinearGradient(0, H - peak, 0, H); g.addColorStop(0, high); g.addColorStop(1, low)
+    h.fillStyle = g; h.fill(p)
+  }
+  h.globalCompositeOperation = 'destination-in'; const fade = h.createLinearGradient(820, 0, 1240, 0); fade.addColorStop(0, '#0000'); fade.addColorStop(1, '#000'); h.fillStyle = fade; h.fillRect(0, 0, W, H)
+  s.globalAlpha = .6; s.drawImage(far, 0, 0); s.globalAlpha = 1
+  const px = s.getImageData(0, 0, W, H); for (let i = 0; i < px.data.length; i += 4) { const n = (random() + random() - 1) * 5; for (let k = 0; k < 3; k++) px.data[i + k] += n } s.putImageData(px, 0, 0)
+  s.save(); s.shadowColor = '#060a16b0'; s.shadowBlur = 50; s.shadowOffsetY = 18; s.fillStyle = '#5b718a'; s.beginPath(); s.roundRect(BX, BY, SIDE * 8, SIDE * 8, 16); s.fill(); s.restore()
+  s.save(); s.beginPath(); s.roundRect(BX, BY, SIDE * 8, SIDE * 8, 16); s.clip()
+  for (let i = 0; i < 64; i++) { const f = i % 8, r = i >> 3; s.fillStyle = (f + r) % 2 ? '#5b718a' : '#a9b8c5'; s.fillRect(BX + f * SIDE, BY + r * SIDE, SIDE, SIDE) }
+  s.restore()
+}
+// The men of the app, in the colors of the night.
+const men = {}
+const cut = all => 'PNBRQKpnbrqk'.split('').forEach((name, i) => {
+  const c = document.createElement('canvas'); c.width = c.height = 160; const d = new ImageData(all.slice(i * 102400, (i + 1) * 102400), 160)
+  for (let k = 0; k < d.data.length; k += 4) { const l = d.data[k] / 255; d.data[k] = 17 + (247 - 17) * l; d.data[k + 1] = 24 + (245 - 24) * l; d.data[k + 2] = 42 + (238 - 42) * l }
+  c.getContext('2d').putImageData(d, 0, 0); men[name] = c
+})
+const man = (name, f, r, alpha = 1, grow = 1) => { const s = SIDE * .94 * grow, o = (SIDE - s) / 2; x.globalAlpha = alpha; x.drawImage(men[name], BX + f * SIDE + o, BY + r * SIDE + o, s, s); x.globalAlpha = 1 }
+const words = (text, px, py, font, col, alpha = 1, space = 0) => { x.globalAlpha = alpha; x.font = font; x.letterSpacing = space + 'px'; x.fillStyle = col; x.fillText(text, px, py); x.globalAlpha = 1; return x.measureText(text).width }
+
+const draw = ms => {
+  x.imageSmoothingQuality = 'high'; x.textBaseline = 'alphabetic'; x.textAlign = 'left'
+  x.drawImage(still, 0, 0)
+  // `n` moves are made or under way, and the last one is `t` ms old.
+  let n = 0; while (n < MOVES.length && ms >= begins[n]) n++
+  const t = n ? ms - begins[n - 1] : 1e9, at = boards[n], go = ease(t / GLIDE), moving = t < GLIDE ? slides[n] : [], last = n ? MOVES[n - 1] : null
+  x.save(); x.beginPath(); x.roundRect(BX, BY, SIDE * 8, SIDE * 8, 16); x.clip()
+  const lit = (q, col) => { const [f, r] = spot(q); x.fillStyle = col; x.fillRect(BX + f * SIDE, BY + r * SIDE, SIDE, SIDE) }
+  if (last) { const a = go; x.globalAlpha = a; lit(last[0].slice(0, 2), last[3] ? '#1baca666' : '#e6d99a66'); lit(last[0].slice(2, 4), last[3] ? '#1baca6b0' : '#e6d99a99'); x.globalAlpha = 1 }
+  // The king in check.
+  if (last && /[+#]/.test(last[1]) && t >= GLIDE) {
+    const king = Object.keys(at).find(q => at[q] === (n % 2 ? 'K' : 'k')), [f, r] = spot(king), cx = BX + (f + .5) * SIDE, cy = BY + (r + .5) * SIDE, g = x.createRadialGradient(cx, cy, 0, cx, cy, SIDE * .78)
+    g.addColorStop(0, '#e0525af0'); g.addColorStop(.45, '#e0525ab0'); g.addColorStop(1, '#e0525a00'); x.globalAlpha = ease((t - GLIDE + 40) / 160); x.fillStyle = g; x.fillRect(BX + f * SIDE, BY + r * SIDE, SIDE, SIDE); x.globalAlpha = 1
+  }
+  for (const q in at) if (!moving.some(m => m[1] === q)) man(at[q], ...spot(q))
+  if (moving.length && moving.lost) man(moving.lost, ...spot(moving[0][1]), 1 - go)
+  for (const [from, to, name] of moving) { const [f0, r0] = spot(from), [f1, r1] = spot(to); man(name, f0 + (f1 - f0) * go, r0 + (r1 - r0) * go, 1, 1 + .06 * Math.sin(Math.PI * go)) }
+  x.restore()
+  // Two exclamation marks jump out of the corner.
+  if (last?.[3] && t >= GLIDE) {
+    const k = Math.min(1, (t - GLIDE + 40) / POP), size = k < 1 ? 1 + 1.9 * (k - 1) ** 3 + .9 * (k - 1) ** 2 : 1, [f, r] = spot(last[0].slice(2, 4)), cx = BX + (f + 1) * SIDE - 9, cy = BY + r * SIDE + 9
+    x.save(); x.translate(cx, cy); x.scale(size, size); x.shadowColor = TEAL; x.shadowBlur = 26; x.fillStyle = TEAL; x.beginPath(); x.arc(0, 0, 25, 0, 7); x.fill(); x.shadowColor = '#0000'
+    x.fillStyle = '#fff'; x.font = '800 32px DM Sans'; x.letterSpacing = '0px'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('!!', 0, 2); x.restore()
+  }
+  // The players, and the moves as they come.
+  const L = 884, found = MOVES.slice(0, n).filter(m => m[3]).length - (last?.[3] && t < GLIDE ? 1 : 0)
+  for (const [i, name] of ['Maia 1500', 'Brilliant Komodo'].entries()) {
+    const y = 104 + i * 56; x.beginPath(); x.arc(L + 11, y - 11, 11, 0, 7); x.fillStyle = i ? '#0f1526' : INK; x.fill(); x.lineWidth = 2; x.strokeStyle = i ? SOFT : INK; x.stroke()
+    const w = words(name, L + 42, y, '500 34px DM Sans', INK)
+    if (i && found > 0) { x.fillStyle = TEAL; x.beginPath(); x.roundRect(L + 42 + w + 20, y - 31, 76, 40, 20); x.fill(); x.textAlign = 'center'; words('!! ' + found, L + 42 + w + 58, y - 2, '700 25px DM Sans', '#fff'); x.textAlign = 'left' }
+  }
+  const all = [['Qb3', 0, 1e9], ...MOVES.slice(0, n).map((m, i) => [m[1], m[3], ms - begins[i]])]
+  all.forEach(([text, good, age], i) => {
+    const row = Math.floor(i / 2), y = 268 + row * 82, a = ease(age / 320), px = L + (i % 2 ? 330 : 96)
+    if (!(i % 2)) words(String(13 + row), L, y, '400 34px Newsreader', SOFT, a * .8)
+    const w = words(text, px, y, '460 56px Newsreader', good ? '#56d6cf' : INK, a)
+    if (good) words('!!', px + w + 4, y, '600 56px Newsreader', '#56d6cf', a)
+  })
+  if (n === MOVES.length) { const a = ease((t - RESULT) / 400); if (a > 0) { words('0–1', L, 268 + 5 * 82 + 18, '460 56px Newsreader', INK, a); words('mate on move 17', L + 130, 268 + 5 * 82 + 16, '400 32px DM Sans', SOFT, a) } }
+}
+window.film = { times, length, draw, ready: (async () => {
+  await Promise.all(['400 34px Newsreader', '460 56px Newsreader', '600 56px Newsreader', '500 34px DM Sans', '700 25px DM Sans', '800 32px DM Sans', '400 32px DM Sans'].map(f => document.fonts.load(f)))
+  cut(Uint8ClampedArray.from(atob('PIECES'), c => c.charCodeAt(0))); paint(); draw(0)
+})() }
+}</script>

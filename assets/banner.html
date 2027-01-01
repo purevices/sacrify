@@ -1,0 +1,147 @@
+<!-- A queen goes alone. make.js takes its picture for the top of the README (#banner, #banner-mobile) and for the profile page of purevices (#card, #card-mobile). The fonts come from Google Fonts. -->
+<!DOCTYPE html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,100..1000&family=Newsreader:opsz,wght@6..72,200..800&family=Shippori+Mincho&display=block">
+<style>
+  * { box-sizing: border-box; margin: 0 }
+  body { overflow: hidden; background: #141a2d }
+  canvas { position: absolute; left: 0; top: 0 }
+  img, h1, p, div { position: absolute; white-space: nowrap }
+  img { border-radius: 22.6%; box-shadow: 0 18px 44px #060a1699, 0 4px 12px #060a1666 }
+  h1 { color: #f3f1ea }
+  p { color: #b9c4d3 }
+  div { display: flex; align-items: center; font: 26px/34px Shippori Mincho; letter-spacing: .26em; color: #c6d0dc }
+  b { width: 34px; height: 34px; margin-right: 17px; border: 1.5px solid; border-radius: 5px; font: 23px/31px Shippori Mincho; letter-spacing: 0; text-align: center }
+</style>
+<!-- 妙手 is a brilliant move in Japanese. -->
+<canvas id="picture"></canvas><img id="logo" src="icon.svg"><div id="kana"><b>妙</b>サクリファイ</div><h1 id="word">Sacrify</h1><p id="line"></p>
+<script>{
+const says = 'A chess arena for Windows', made = 'Blood &nbsp;·&nbsp; Stockfish &nbsp;·&nbsp; Maia'
+// `at` is where the board ends below its vanishing point, `s` the size of what stands on it, and `night` how far the moon shines.
+const o = {
+  banner: { w: 1600, h: 474, at: [1290, 350], s: 1, moon: [1290, 114, 50], night: 1300, logo: [104, 113, 208], kana: [364, 109], word: [362, 153, 118, 500], line: [364, 285, 32, says] },
+  'banner-mobile': { w: 1000, h: 440, at: [981, 328], s: .8, moon: [862, 88, 40], night: 960, files: [1, 5], shift: -1, queen: [-2.5, 4.75], logo: [52, 95, 190], kana: [280, 85], word: [278, 126, 112, 500], line: [280, 253, 32, says] },
+  card: { w: 1600, h: 316, at: [1290, 228], s: .78, moon: [1290, 74, 36], night: 1240, logo: [102, 78, 160], word: [311, 88, 62, 430], line: [311, 176, 34, made] },
+  'card-mobile': { w: 1000, h: 342, at: [984, 250], s: .76, moon: [866, 68, 34], night: 960, files: [1, 5], shift: -1, queen: [-2.5, 4.75], logo: [48, 82, 143], word: [228, 76, 60, 430], line: [229, 161, 42, made] },
+}[location.hash.slice(1) || 'banner'], { w, h, s } = o, [ax, ay] = o.at, [mx, my, mr] = o.moon, dpr = devicePixelRatio
+
+// The men, as outlines. They stand on y = 0, x = 0 is their middle, and a king is 1 high.
+// Most are turned on a lathe, so only the right half is written down: [x, y] is a corner, [x1, y1, x2, y2, x, y] a curve.
+const FEET = { king: .205, queen: .198, bishop: .178, knight: .184, rook: .184, pawn: .15 }
+const foot = r => [[r, 0], [r, .03], [r, .046, r * .97, .052, r * .93, .054], [r * .97, .06, r * .97, .088, r * .9, .094], [r * .84, .1], [r * .84, .112]]
+const LATHE = {
+  king: [[.118, .17, .084, .3, .07, .545], [.1, .552], [.128, .556, .128, .586, .1, .59], [.072, .594], [.096, .6, .096, .624, .07, .628], [.082, .7, .106, .77, .126, .838], [.13, .856, .118, .862, .104, .866], [.08, .886, .05, .896, .024, .9], [.016, .904], [.014, .93], [.046, .926], [.046, .966], [.014, .962], [.018, 1], [0, 1]],
+  queen: [[.114, .165, .08, .29, .066, .515], [.096, .522], [.122, .526, .122, .554, .096, .558], [.068, .562], [.09, .568, .09, .59, .066, .594], [.078, .66, .1, .74, .134, .826], [.116, .818, .1, .812, .088, .804], [.078, .82, .066, .834, .052, .842], [.046, .83, .04, .82, .034, .816], [.026, .836, .018, .846, .016, .85], [.036, .858, .036, .9, 0, .902]],
+  bishop: [[.1, .15, .07, .26, .056, .44], [.084, .446], [.108, .45, .108, .476, .084, .48], [.058, .484], [.078, .49, .078, .508, .056, .512], [.1, .55, .1, .62, .018, .712], [.03, .722, .03, .75, 0, .752]],
+  rook: [[.122, .15, .1, .25, .09, .39], [.112, .396], [.128, .4, .128, .42, .112, .424], [.1, .428], [.1, .46, .112, .47, .128, .478], [.128, .58], [.078, .58], [.078, .548], [.034, .548], [.034, .58], [0, .58]],
+  pawn: [[.084, .13, .06, .2, .05, .3], [.074, .305], [.094, .309, .094, .33, .074, .333], [.046, .337], [.1, .36, .1, .486, 0, .488]],
+  knight: [[0, .112]],
+}
+const men = {}
+for (const name in LATHE) {
+  const p = men[name] = new Path2D(), half = [...foot(FEET[name]), ...LATHE[name]], ends = half.map(c => c.slice(-2)); p.moveTo(...ends[0])
+  for (const c of half.slice(1)) c.length === 2 ? p.lineTo(...c) : p.bezierCurveTo(...c)
+  // And back down on the left, where every curve runs the other way round.
+  for (let i = half.length - 1; i > 0; i--) { const c = half[i], [x, y] = ends[i - 1]; c.length === 2 ? p.lineTo(-x, y) : p.bezierCurveTo(-c[2], c[3], -c[0], c[1], -x, y) }
+  p.closePath()
+}
+men.knight.addPath(new Path2D('M.134 .11C.186 .25 .196 .43 .104 .57C.074 .616 .034 .642 -.006 .652L-.03 .706C-.036 .716 -.046 .715 -.05 .702L-.07 .646C-.104 .628 -.122 .596 -.136 .558C-.154 .514 -.186 .474 -.206 .436C-.22 .408 -.214 .384 -.196 .37C-.186 .362 -.174 .362 -.164 .366C-.158 .358 -.146 .356 -.136 .364C-.118 .38 -.092 .392 -.058 .396C-.036 .399 -.02 .408 -.008 .424C-.02 .36 -.062 .322 -.098 .274C-.13 .23 -.142 .172 -.136 .11Z'))
+
+// The same numbers every time, so the mountains stay where they are.
+let seed = 7
+const random = () => { seed = seed + 0x6d2b79f5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 }
+const grid = Array.from({ length: 4096 }, random)
+const wave = t => { const i = Math.floor(t), f = t - i, u = f * f * (3 - 2 * f), a = grid[i & 4095]; return a + (grid[i + 1 & 4095] - a) * u - .5 }
+const rough = (t, n) => { let sum = 0, size = 1; for (let i = 0; i < n; i++) { sum += wave(t + i * 37.7) * size; t *= 2.07; size *= .52 } return sum }
+const hex = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16))
+const mix = (a, b, t) => { a = hex(a); b = hex(b); return `rgb(${a.map((v, i) => v + (b[i] - v) * Math.max(0, Math.min(1, t)))})` }
+const ease = (from, to, v) => { const t = Math.max(0, Math.min(1, (v - from) / (to - from))); return t * t * (3 - 2 * t) }
+
+// Three sheets, one over the other. On the last two, (0, 0) is where the board ends.
+const sheet = (canvas, moved) => {
+  canvas.width = w * dpr; canvas.height = h * dpr
+  const x = canvas.getContext('2d', { willReadFrequently: true }); x.scale(dpr, dpr); if (moved) { x.translate(ax, ay); x.scale(s, s) }
+  return x
+}
+const sky = sheet(picture), hills = sheet(document.createElement('canvas'), 1), floor = sheet(document.createElement('canvas'), 1)
+const left = -ax / s, right = (w - ax) / s, bottom = (h - ay) / s, moonX = (mx - ax) / s
+const stops = (g, all) => { all.forEach(a => g.addColorStop(...a)); return g }
+const slope = (x, x0, y0, x1, y1, ...all) => stops(x.createLinearGradient(x0, y0, x1, y1), all)
+const glow = (x, cx, cy, r, ...all) => stops(x.createRadialGradient(cx, cy, 0, cx, cy, r), all)
+
+// The night: lit around the moon, and darker and darker to the left.
+picture.style.width = w + 'px'
+sky.fillStyle = glow(sky, mx, my, o.night, [0, '#687b8e'], [.07, '#5b6e83'], [.15, '#4c5f75'], [.22, '#40526a'], [.3, '#31415b'], [.38, '#24324d'], [.47, '#1b2842'], [.6, '#17223a'], [.8, '#151d32'], [1, '#141a2d']); sky.fillRect(0, 0, w, h)
+sky.fillStyle = glow(sky, mx, my, mr * 3.4, [0, '#e7e6dd88'], [.3, '#e7e6dd58'], [.55, '#c9d0d222'], [1, '#c9d0d200']); sky.fillRect(0, 0, w, h)
+sky.fillStyle = '#ebeae0'; sky.beginPath(); sky.arc(mx, my, mr, 0, 7); sky.fill()
+
+// Mountains, and the mist at their feet. A peak is [x, height, half its width].
+const ridge = (peaks, size, detail, off, high, low) => {
+  const p = new Path2D(); let peak = 0; p.moveTo(left - 5, 40)
+  for (let px = left - 5; px <= right + 5; px += .5) {
+    let y = 0
+    for (const [cx, tall, wide] of peaks) y = Math.max(y, tall * Math.max(0, 1 - Math.abs(px - cx) / wide) ** 1.18)
+    y += (rough(px / 62 + off, 3) * size + rough(px / 9 + off * 3, 4) * detail) * Math.min(1, y / 24)
+    peak = Math.max(peak, y); p.lineTo(px, -y)
+  }
+  p.lineTo(right + 5, 40); hills.fillStyle = slope(hills, 0, -peak, 0, 0, [0, high], [1, low]); hills.fill(p)
+}
+ridge([[-170, 176, 210], [-300, 84, 130], [-30, 84, 150], [165, 158, 190], [300, 120, 150], [-470, 46, 120]], 34, 9, 3, '#7c91a3', '#90a4b3')
+ridge([[-235, 60, 130], [-85, 92, 150], [70, 66, 130], [245, 118, 170], [-400, 34, 120]], 26, 9, 21, '#566f89', '#8399ab')
+ridge([[-190, 44, 130], [60, 40, 130], [330, 74, 170], [-330, 20, 90]], 20, 9, 44, '#3f5877', '#778da1')
+hills.fillStyle = slope(hills, 0, -90, 0, 0, [0, '#a3b3bf00'], [1, '#a3b3bfd0']); hills.fillRect(left, -90, right - left, 92)
+
+// The board, seen from just above it: a line that is z squares away lies at 516 / z - 48, and a square is 598.6 / z wide there.
+const Y = z => 516 / z - 48, X = (file, z) => file * 598.6 / z
+for (let j = 0; j < 10; j++) {
+  const z0 = 10.75 - j, z1 = Math.max(z0 - 1, .6), y0 = Y(z0), y1 = Y(z1), near = (Math.min(200, y0 + y1) / 200) ** .62
+  for (let i = Math.floor(left / 598.6 * z0) - 1; i < right / 598.6 * z0 + 1; i++) {
+    floor.fillStyle = (i + j) & 1 ? mix('#98aab8', '#5c728a', near) : mix('#8498aa', '#22304c', near)
+    floor.beginPath(); floor.moveTo(X(i, z0), y0); floor.lineTo(X(i + 1, z0), y0); floor.lineTo(X(i + 1, z1), y1); floor.lineTo(X(i, z1), y1); floor.fill()
+  }
+}
+floor.globalCompositeOperation = 'screen'; floor.save(); floor.translate(moonX, 0); floor.scale(1, .55)
+floor.fillStyle = glow(floor, 0, 0, 330, [0, '#d8dcd6aa'], [.3, '#aab7bf55'], [1, '#000']); floor.fillRect(-400, 0, 800, 700); floor.restore()
+
+// Both fade into the night on the left. The board never quite goes.
+const pixels = x => x.getImageData(0, 0, picture.width, picture.height), all = pixels(sky), far = pixels(hills).data, near = pixels(floor).data
+for (let i = 0, n = 0; n < all.data.length; i++, n += 4) {
+  const px = (i % picture.width / dpr - ax) / s, py = (Math.floor(i / picture.width) / dpr - ay) / s, seen = ease(-640, -120, px)
+  const from = py < 0 ? far : near, much = (py < 0 ? seen : seen + (1 - seen) * .24 * ease(0, bottom, py)) * from[n + 3] / 255
+  for (let k = 0; k < 3; k++) all.data[n + k] += (from[n + k] - all.data[n + k]) * much
+}
+sky.putImageData(all, 0, 0); sky.translate(ax, ay); sky.scale(s, s)
+sky.fillStyle = slope(sky, 0, 0, 0, bottom, [0, '#0f162800'], [1, '#0f162855']); sky.fillRect(left, 0, right - left, bottom + 1)
+
+// A man on his square. His edge on the moon's side shines, and the floor shows him upside down.
+const stand = (name, file, z, look) => {
+  const px = X(file, z), py = Y(z), tall = 1.72 * 598.6 / z, p = new Path2D(men[name]); p.ellipse(0, 0, FEET[name], FEET[name] * .86 / z, 0, 0, 7)
+  sky.save(); sky.translate(px, py); sky.scale(tall, tall)
+  sky.save(); sky.globalAlpha = look.mirror; sky.fillStyle = slope(sky, 0, 0, 0, .8, [0, look.low], [1, look.low + '00']); sky.fill(p); sky.restore()
+  sky.scale(1, -1)
+  if (look.glow) { sky.shadowColor = look.glow; sky.shadowBlur = 36 * s * dpr }
+  sky.fillStyle = look.rim; sky.fill(p); sky.shadowColor = '#0000'; sky.clip(p)
+  sky.translate(px < moonX ? -.013 : .013, -.009); sky.fillStyle = slope(sky, 0, 1, 0, 0, [0, look.high], [1, look.low]); sky.fill(p)
+  if (look.shade) { sky.fillStyle = slope(sky, -.2, 0, .2, 0, [0, look.shade + 'a0'], [.55, look.shade + '00']); sky.fill(p) }
+  sky.restore()
+  return [px, py, tall]
+}
+const files = [0, 1, 2, 3, 4, 5, 6, 7].slice(...o.files ?? []), at = i => i - 3.5 + (o.shift ?? 0), [qf, qz] = o.queen ?? [-2.5, 4.25]
+for (const i of files) stand(['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook'][i], at(i), 9.25, { rim: '#9fb2c1', high: '#17213a', low: '#2b3b58', mirror: .5 })
+for (const i of files) stand('pawn', at(i), 8.25, { rim: '#93a7b8', high: '#121b31', low: '#1e2b47', mirror: .5 })
+sky.save(); sky.globalCompositeOperation = 'screen'; sky.translate(X(qf, qz), Y(qz)); sky.scale(1, .3); sky.fillStyle = glow(sky, 0, 0, 200, [0, '#d8dcd680'], [.4, '#8d9ba630'], [1, '#00000000']); sky.fillRect(-200, -200, 400, 400); sky.restore()
+const [px, py, tall] = stand('queen', qf, qz, { rim: '#fffef8', high: '#f0eee4', low: '#d9dad4', mirror: .36, shade: '#8b98a6', glow: '#f3f1eab0' }), dx = px + tall * .2, dy = py - tall * .86
+
+// Grain, as on paper.
+const g = pixels(sky)
+for (let i = 0; i < g.data.length; i += 4) { const n = (random() + random() - 1) * 6.5; for (let k = 0; k < 3; k++) g.data[i + k] += n }
+sky.putImageData(g, 0, 0)
+sky.save(); sky.shadowColor = sky.fillStyle = '#1baca6'; sky.shadowBlur = 22 * s * dpr; sky.beginPath(); sky.arc(dx, dy, 20, 0, 7); sky.fill(); sky.restore()
+document.fonts.load('800 27px DM Sans', '!').then(() => { sky.font = '800 27px DM Sans'; sky.fillStyle = '#fff'; sky.textAlign = 'center'; sky.textBaseline = 'middle'; sky.fillText('!!', dx, dy + 2) })
+
+const put = (e, [x, y]) => { e.style.left = x + 'px'; e.style.top = y + 'px' }
+put(logo, o.logo); logo.width = o.logo[2]
+o.kana ? put(kana, o.kana) : kana.remove()
+put(word, o.word); word.style.font = `${o.word[3]} ${o.word[2]}px/1.15 Newsreader`; word.style.letterSpacing = o.kana ? '-.012em' : 0
+put(line, o.line); line.style.font = `400 ${o.line[2]}px/1.3 DM Sans`; line.innerHTML = o.line[3]
+}</script>

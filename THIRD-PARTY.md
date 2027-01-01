@@ -6,7 +6,7 @@
 
 **[Node.js 26.13.0](https://nodejs.org/)** by the Node.js contributors. `node.exe` is their own build, unchanged, and runs the bots that are written in JavaScript. Its licence, and those of the parts it is made of, are in `licenses/node-LICENSE.txt`.
 
-**The chess pieces** are by [Colin M.L. Burnett](https://commons.wikimedia.org/wiki/Category:SVG_chess_pieces), under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). `art/pieces.rgba` holds them as pixels, under the same licence.
+**The chess pieces** are by [Colin M.L. Burnett](https://commons.wikimedia.org/wiki/Category:SVG_chess_pieces), under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). `art/pieces.rgba` holds them as pixels, under the same licence. The screenshots and the replay in the README show them too. The replay, `assets/replay.webp`, gives them other colors and is under the same licence as well.
 
 **The fonts** are [Inter](https://github.com/rsms/inter), Copyright (c) 2016 The Inter Project Authors, and [Geist Mono](https://github.com/vercel/geist-font), Copyright 2026 The Geist Project Authors, under the SIL Open Font License 1.1: `licenses/Inter-OFL.txt` and `licenses/GeistMono-OFL.txt`.
 
